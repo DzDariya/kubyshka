@@ -1,0 +1,171 @@
+'use strict';
+/**
+ * Проверка HTTP API: авторизация заголовком, права админа, основные сценарии.
+ *
+ * Режим AUTH_MODE=optional: эти тесты проверяют бизнес-логику и legacy-модель
+ * X-Actor-Id (доверенное локальное окружение). Серверная авторизация
+ * по сессиям и разграничение личных данных проверяются в test/auth.test.js.
+ */
+process.env.DB_PATH = ':memory:';
+process.env.AUTH_MODE = 'optional';
+
+const { test, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const http = require('node:http');
+
+const { migrate } = require('../src/db/migrate');
+const { initIfNeeded, getPrimaryFamily, listMembers } = require('../src/domain/setup');
+const { createApp } = require('../src/server');
+const { closeDb } = require('../src/db');
+const { todayISO } = require('../src/dateutil');
+
+let server;
+let base;
+let admin;
+let member;
+
+function req(method, path, body, actor = admin) {
+  return new Promise((resolve, reject) => {
+    const data = body ? JSON.stringify(body) : null;
+    const r = http.request(`${base}${path}`, {
+      method,
+      headers: {
+        'content-type': 'application/json',
+        ...(data ? { 'content-length': Buffer.byteLength(data) } : {}),
+        ...(actor !== null ? { 'X-Actor-Id': String(actor) } : {}),
+      },
+    }, (res) => {
+      let buf = '';
+      res.on('data', (c) => { buf += c; });
+      res.on('end', () => {
+        let json = null;
+        try { json = JSON.parse(buf); } catch { json = buf; }
+        resolve({ status: res.statusCode, body: json });
+      });
+    });
+    r.on('error', reject);
+    if (data) r.write(data);
+    r.end();
+  });
+}
+
+before(async () => {
+  migrate();
+  initIfNeeded();
+  const fid = getPrimaryFamily().id;
+  const members = listMembers(fid);
+  admin = members.find((m) => m.role === 'admin').id;
+  member = members.find((m) => m.role === 'member').id;
+  const app = createApp();
+  await new Promise((resolve) => {
+    server = app.listen(0, resolve);
+  });
+  base = `http://127.0.0.1:${server.address().port}`;
+});
+
+after(async () => {
+  await new Promise((resolve) => server.close(resolve));
+  closeDb();
+});
+
+test('GET /api/health', async () => {
+  const r = await req('GET', '/api/health', null, null);
+  assert.equal(r.status, 200);
+  assert.equal(r.body.ok, true);
+});
+
+test('GET /api/bootstrap отдаёт участников и кошельки', async () => {
+  const r = await req('GET', '/api/bootstrap', null, null);
+  assert.equal(r.status, 200);
+  assert.equal(r.body.members.length, 3);
+  assert.ok(r.body.wallets.length >= 8);
+  assert.ok(r.body.goals.length >= 3);
+});
+
+test('изменяющий запрос без X-Actor-Id отклоняется', async () => {
+  const r = await req('POST', '/api/incomes', {
+    member_id: admin, received_at: todayISO(), amount_kopecks: 100000, storage_type: 'cash',
+  }, null);
+  assert.equal(r.status, 400);
+});
+
+test('не-админ не может создавать категории (серверная проверка прав)', async () => {
+  const r = await req('POST', '/api/categories', { name: 'Тест' }, member);
+  assert.equal(r.status, 403);
+});
+
+test('админ создаёт категорию, справочник работает', async () => {
+  const r = await req('POST', '/api/categories', { name: 'Продукты' }, admin);
+  assert.equal(r.status, 201);
+  assert.equal(r.body.name, 'Продукты');
+});
+
+test('сценарий А через API: доход с распределением', async () => {
+  const membersR = await req('GET', '/api/members', null, null);
+  const alex = membersR.body.find((m) => m.name === 'Александр');
+  const walletsR = await req('GET', '/api/wallets', null, null);
+  const alexCash = walletsR.body.find((w) => w.owner_member_id === alex.id && w.storage_type === 'cash');
+  const kubCash = walletsR.body.find((w) => w.owner_type === 'family' && w.storage_type === 'cash');
+
+  const r = await req('POST', '/api/incomes', {
+    member_id: alex.id, received_at: todayISO(), amount_kopecks: 2000000,
+    storage_type: 'cash', kept_kopecks: 500000, family_kopecks: 1500000,
+    request_id: 'api-a-1',
+  }, admin);
+  assert.equal(r.status, 201);
+
+  // повтор той же формы (request_id) — без дубля
+  const dup = await req('POST', '/api/incomes', {
+    member_id: alex.id, received_at: todayISO(), amount_kopecks: 2000000,
+    storage_type: 'cash', kept_kopecks: 500000, family_kopecks: 1500000,
+    request_id: 'api-a-1',
+  }, admin);
+  assert.equal(dup.status, 200);
+  assert.equal(dup.body.id, r.body.id);
+  assert.equal(dup.body.idempotent_replay, true);
+
+  const sum = await req('GET', '/api/summary', null, null);
+  assert.equal(sum.body.totals.all_money_kopecks, 2000000);
+  const w = sum.body.wallets.find((x) => x.id === alexCash.id);
+  const k = sum.body.wallets.find((x) => x.id === kubCash.id);
+  assert.equal(w.available_kopecks, 500000);
+  assert.equal(k.available_kopecks, 1500000);
+});
+
+test('POST /api/transfers и проверка остатка', async () => {
+  const walletsR = await req('GET', '/api/wallets', null, null);
+  const kubCard = walletsR.body.find((w) => w.owner_type === 'family' && w.storage_type === 'card');
+  const kubCash = walletsR.body.find((w) => w.owner_type === 'family' && w.storage_type === 'cash');
+
+  const tooMuch = await req('POST', '/api/transfers', {
+    from_wallet_id: kubCard.id, to_wallet_id: kubCash.id,
+    amount_kopecks: 999999999, transferred_at: todayISO(),
+  }, admin);
+  assert.equal(tooMuch.status, 400);
+
+  const ok = await req('POST', '/api/transfers', {
+    from_wallet_id: kubCash.id, to_wallet_id: kubCard.id,
+    amount_kopecks: 100000, transferred_at: todayISO(),
+  }, admin);
+  assert.equal(ok.status, 201);
+  // нет дохода — общая сумма не изменилась
+  const sum = await req('GET', '/api/summary', null, null);
+  assert.equal(sum.body.totals.all_money_kopecks, 2000000);
+});
+
+test('настройки: не-админ не может изменить горизонт планирования', async () => {
+  const denied = await req('PATCH', '/api/settings', { horizon_days: 45 }, member);
+  assert.equal(denied.status, 403);
+  const ok = await req('PATCH', '/api/settings', { horizon_days: 45 }, admin);
+  assert.equal(ok.status, 200);
+  assert.equal(ok.body.horizon_days, 45);
+});
+
+test('аналитика и подсказки доступны', async () => {
+  const a = await req('GET', '/api/analytics?monthKey=' + todayISO().slice(0, 7), null, null);
+  assert.equal(a.status, 200);
+  assert.ok(Array.isArray(a.body.by_category));
+  const t = await req('GET', '/api/tips', null, null);
+  assert.equal(t.status, 200);
+  assert.ok(Array.isArray(t.body.tips));
+});

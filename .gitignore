@@ -1,0 +1,13 @@
+# Данные и секреты
+data/
+*.db
+*.db-journal
+.env
+
+# Зависимости
+node_modules/
+
+# Логи и редакторы
+npm-debug.log*
+.vscode/
+.idea/

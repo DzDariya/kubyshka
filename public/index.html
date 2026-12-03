@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="ru" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#173C30">
+  <meta name="description" content="Кубышка — семейный финансовый трекер: кубышка, личные кошельки, доходы, расходы, цели и аналитика.">
+  <title>Кубышка — семейный финансовый трекер</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="icon" href="/monogramma.png">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#/main" title="Кубышка — на главную">
+      <img class="brand-mono" src="/monogramma.png" alt="Монограмма «Кубышка»">
+      <span class="brand-name">Кубышка</span>
+    </a>
+    <div class="topbar-right">
+      <button id="menu-btn" class="icon-btn" type="button" title="Меню разделов" aria-label="Меню разделов">☰</button>
+      <button id="theme-btn" class="icon-btn" type="button" title="Тема оформления (светлая / тёмная / системная)">◐</button>
+      <button id="profile-chip" class="profile-chip hidden" type="button" title="Профиль и настройки участника">
+        <span id="profile-avatar" class="avatar avatar-sm"></span>
+        <span id="profile-name">—</span>
+      </button>
+      <span id="mode-badge" class="badge badge-mode hidden"></span>
+    </div>
+    <!-- выпадающее меню профиля: проверка авторизации обязательна -->
+    <div id="profile-menu" class="profile-menu hidden" role="menu"></div>
+    <!-- меню разделов -->
+    <div id="sections-menu" class="sections-menu hidden" role="menu"></div>
+  </header>
+
+  <nav class="nav" id="nav" aria-label="Разделы"></nav>
+
+  <main id="app" class="app"><p class="muted">Загрузка…</p></main>
+
+  <div id="toast" class="toast hidden" role="status"></div>
+
+  <script src="/charts.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

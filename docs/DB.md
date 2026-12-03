@@ -1,0 +1,107 @@
+# База данных (docs/DB.md)
+
+Движок: встроенный `node:sqlite` (Node.js 26), файловый SQLite.
+Файлы: `data/treker.db` (рабочая), `data/demo.db` (демо, изолирована),
+`data/backups/*.db` (копии). Миграции: `src/db/migrations/*.sql`
+(`001_init`, `002_profiles_categories`, `003_auth`, `004_source_icons`),
+применяются автоматически при старте (журнал в таблице `schema_migrations`),
+вручную — `npm run migrate`.
+
+**Правило сумм: все денежные колонки — целые копейки (INTEGER), суффикс
+`_kopecks`. Денежных колонок с плавающей точкой в схеме нет.**
+
+## Таблицы
+
+### Справочники и структура
+
+| Таблица | Назначение | Ключевые поля |
+|---|---|---|
+| `families` | семейное пространство (модель допускает несколько семей) | `name` |
+| `members` | участники | `name`, `role` (admin/member), `archived`, `display_name`, `avatar_kind` (initials/upload/multi), `avatar_file`, `multi_avatar`, `accent_color`, `pin_hash`/`pin_salt` (scrypt), `hide_balance` (0/1, персональная маска сумм), `telegram_id`/`telegram_linked_at` (дополнительная идентификация, не устройство) |
+| `wallets` | кошельки: `owner_type='family'` — кубышка, `'member'` — личный | `kind` (kubyshka/personal), `storage_type` (cash/card/other), `archived` |
+| `income_sources` | источники доходов (справочник, не предзаполнен) | `name` UNIQUE, `icon` (ключ галереи), `color` |
+| `categories` | категории расходов (справочник, не предзаполнен) | `name` UNIQUE, `icon`, `color`, `enabled` |
+| `settings` | настройки семьи key/value (`horizon_days`, `free_balance_threshold_kopecks` — порог свободного остатка, `budget_warn_percent` — порог бюджета, %) | PK (family_id, key) |
+
+### Авторизация (миграция 003)
+
+| Таблица | Назначение | Ключевые поля |
+|---|---|---|
+| `sessions` | независимые сессии (мультиустройство) | `token_hash` UNIQUE (SHA-256 токена — сам токен не хранится), `device`, `expires_at`, `revoked_at` (logout), индексы по `member_id`/`token_hash` |
+| `recovery_codes` | одноразовые коды восстановления доступа | `code_hash` (SHA-256), `used_at`; выдаются администратором, смена PIN по коду не меняет роль |
+| `expected_incomes` | ожидаемые поступления (ТЗ п.16) | `title`, `amount_kopecks` (может быть NULL), `expected_date`, `status` (expected/received/canceled), `income_id` (ссылка на созданный доход «Внести») |
+
+### Леджер (источник истины об остатках)
+
+**`ledger_entries`** — каждая проводка денег:
+
+| Колонка | Значение |
+|---|---|
+| `wallet_id` | кошелёк |
+| `amount_kopecks` | знак суммы (отрицательная — списание) |
+| `bucket` | `available` (свободно) / `reserved` (зарезервировано на цель) |
+| `goal_id` | для проводок резервов целей |
+| `op_type` | income, expense, transfer_out, transfer_in, goal_reserve, goal_return, goal_usage, adjustment |
+| `ref_type`, `ref_id` | ссылка на операцию-источник (income/expense/transfer/goal_transaction) |
+
+Остатки не хранятся: `SUM(amount)` по кошельку и корзине. Общая сумма
+семьи — `SUM` по всем проводкам всех корзин. Удаление операции = удаление
+её проводок → остатки сходятся автоматически.
+
+### Операции
+
+| Таблица | Назначение | Ключевые поля |
+|---|---|---|
+| `incomes` | доход + распределение | `amount_kopecks`, `kept_kopecks`, `family_kopecks`, `distributed_at` (NULL = «не распределено», проводок нет), CHECK: kept+family=amount, `request_id` UNIQUE |
+| `expenses` | расходы | `scope` (family/personal), `wallet_id`, `category_id`, `obligation_period_id` (без FK — цикл), `request_id` UNIQUE |
+| `transfers` | переводы (не доход/не расход) | `from_wallet_id`/`to_wallet_id` (CHECK ≠), `obligation_period_id`, `request_id` UNIQUE |
+| `goal_transactions` | операции над целями | `type` (reserve/return/usage), `wallet_id`, `request_id` UNIQUE |
+
+### Обязательные платежи и напоминания
+
+| Таблица | Назначение | Ключевые поля |
+|---|---|---|
+| `obligations` | шаблон регулярного платежа | `period_type` (monthly/annual/custom_days), `due_day` (0 = последний день месяца), `due_month`, `interval_days`, `planned_amount_kopecks` (ориентир, может быть NULL), `action` (pay/check), `pay_kind` (expense/transfer), `transfer_storage`, `wallet_id`, `remind_before_days`, `active` |
+| `obligation_periods` | конкретные периоды (ленивая генерация) | `period_key` UNIQUE с obligation_id, `due_date`, `status` (pending/paid/checked/skipped), `expense_id` UNIQUE (не NULL = оплачено), `paid_amount_kopecks`. «Просрочено» = pending с прошедшей датой (отдельный статус не хранится) |
+| `reminders` | напоминания | `date`, `text`, `member_id`, `status` (pending/done/postponed), `source` (manual/obligation), `source_period_id` UNIQUE (одно напоминание на период), `original_date` |
+| `budget_guides` | месячные ориентиры (план) | `category_id`, `monthly_amount_kopecks`, `enabled`, UNIQUE (family, category) |
+
+## Целостность (помимо FK)
+
+- `CHECK`-ограничения на суммы (> 0), роли, статусы, принадлежность
+  кошелька (family ↔ kubyshka, member ↔ personal).
+- `incomes`: CHECK `kept + family = amount` только при `distributed_at`.
+- Частичные UNIQUE-индексы: `request_id` операций (идемпотентность),
+  `expense_id` периода (одна оплата на период), `source_period_id`
+  напоминания.
+- Транзакции: `withTransaction` в `src/db/index.js` поддерживает вложенные
+  вызовы (счётчик `txDepth`) — доменные операции атомарны.
+
+## Индексы
+
+По датам и владельцам: `idx_ledger_wallet`, `idx_ledger_ref`,
+`idx_ledger_family`, `idx_incomes_family`, `idx_expenses_family`,
+`idx_expenses_scope`, `idx_transfers_family`, `idx_obperiods_family_due`,
+`idx_reminders_family`, а также по `family_id` для справочников.
+
+## Стартовое состояние (первый запуск, строго по ТЗ)
+
+- Семья «Семья»; участники: Дарья (admin), Александр, Саша.
+- Кубышка: «Кубышка — наличные», «Кубышка — карта»; личные кошельки
+  каждого участника (наличные + карта).
+- Цели: «Обучение Саши к сентябрю 2027» (200 000,00 ₽, 2027-09-01),
+  «Резерв на здоровье», «Финансовая подушка безопасности» (без сумм).
+- Обязательства-примеры: Квартира (10-е, Дарья), Кредит Альфа-Банка
+  (15-е, Дарья), Проверить баланс кредита ВТБ (3-е, Александр,
+  ориентир 6 000,00 ₽, action=check), Пополнить транспортную карту Саши
+  (последний день месяца, pay_kind=transfer).
+- Категории/источники/бюджеты **не создаются** — в Настройках есть
+  кнопка «Заполнить примерами из ТЗ».
+
+## Резервное копирование и перенос
+
+```bash
+npm run backup     # VACUUM INTO data/backups/treker-<дата>.db
+```
+
+Остановите сервер и скопируйте файл `.db` целиком — это полноценная копия.

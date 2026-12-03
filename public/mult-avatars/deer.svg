@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Оленёнок">
+  <circle cx="64" cy="64" r="64" fill="#E8E0D0"/>
+  <path d="M38 42 Q26 26 30 16 Q40 22 44 34 M30 24 Q20 22 16 14" stroke="#173C30" stroke-width="6" fill="none" stroke-linecap="round"/>
+  <path d="M90 42 Q102 26 98 16 Q88 22 84 34 M98 24 Q108 22 112 14" stroke="#173C30" stroke-width="6" fill="none" stroke-linecap="round"/>
+  <ellipse cx="64" cy="74" rx="36" ry="34" fill="#B99A59"/>
+  <ellipse cx="64" cy="86" rx="17" ry="13" fill="#E8E0D0"/>
+  <ellipse cx="64" cy="80" rx="7" ry="5" fill="#0F2A21"/>
+  <circle cx="50" cy="66" r="5.5" fill="#0F2A21"/>
+  <circle cx="78" cy="66" r="5.5" fill="#0F2A21"/>
+  <circle cx="52" cy="64" r="2" fill="#E8E0D0"/>
+  <circle cx="80" cy="64" r="2" fill="#E8E0D0"/>
+  <circle cx="42" cy="52" r="3.5" fill="#E8E0D0" opacity="0.8"/>
+  <circle cx="86" cy="52" r="3.5" fill="#E8E0D0" opacity="0.8"/>
+</svg>

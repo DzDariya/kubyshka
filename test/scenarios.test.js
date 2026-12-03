@@ -1,0 +1,490 @@
+'use strict';
+/**
+ * Обязательные сценарии проверки (ТЗ п.19: А–Ж) + инварианты финансовой модели.
+ * Каждый тест стартует со свежей базы (инициализация из ТЗ).
+ */
+process.env.DB_PATH = ':memory:';
+
+const { test, beforeEach, after } = require('node:test');
+const assert = require('node:assert/strict');
+
+const { migrate } = require('../src/db/migrate');
+const { getDb, closeDb } = require('../src/db');
+const { initIfNeeded, getPrimaryFamily, listMembers, getSettings, fillExamples } = require('../src/domain/setup');
+const wallets = require('../src/domain/wallets');
+const incomes = require('../src/domain/incomes');
+const expenses = require('../src/domain/expenses');
+const transfers = require('../src/domain/transfers');
+const goals = require('../src/domain/goals');
+const obligations = require('../src/domain/obligations');
+const reminders = require('../src/domain/reminders');
+const references = require('../src/domain/references');
+const summary = require('../src/domain/summary');
+const analytics = require('../src/domain/analytics');
+const { familyTotalMoney, walletAvailable } = require('../src/domain/ledger');
+const { todayISO, addDaysISO, dueDateInMonth } = require('../src/dateutil');
+
+migrate();
+
+let ctx;
+beforeEach(() => {
+  const db = getDb();
+  db.exec('DELETE FROM families'); // каскадно чистит все таблицы данных
+  initIfNeeded();
+  const fid = getPrimaryFamily().id;
+  const members = listMembers(fid);
+  const w = wallets.listWallets(fid);
+  const findWallet = (ownerType, storage, memberId = null) =>
+    w.find((x) => x.owner_type === ownerType && x.storage_type === storage
+      && (ownerType === 'family' || x.owner_member_id === memberId));
+  ctx = {
+    fid,
+    members,
+    dar: members.find((m) => m.name === 'Дарья'),
+    ale: members.find((m) => m.name === 'Александр'),
+    sas: members.find((m) => m.name === 'Саша'),
+    kubCash: findWallet('family', 'cash'),
+    kubCard: findWallet('family', 'card'),
+    w,
+    findWallet,
+    today: todayISO(),
+  };
+});
+
+after(() => closeDb());
+
+function income(memberId, amount, storage, { kept = null, family = null, date = null } = {}) {
+  const payload = {
+    member_id: memberId,
+    received_at: date || ctx.today,
+    amount_kopecks: amount,
+    storage_type: storage,
+  };
+  if (kept !== null || family !== null) {
+    payload.kept_kopecks = kept ?? 0;
+    payload.family_kopecks = family ?? 0;
+  }
+  return incomes.createIncome(ctx.fid, payload);
+}
+
+function walletSum(w) {
+  return { available: w.available_kopecks, total: w.total_kopecks };
+}
+
+/* ============ Сценарий А. Распределение дохода ============ */
+test('А: доход20000 наличными, себе 5000, в кубышку 15000', () => {
+  income(ctx.ale.id, 2000000, 'cash', { kept: 500000, family: 1500000 });
+
+  const w = wallets.listWallets(ctx.fid);
+  const alexCash = w.find((x) => x.owner_member_id === ctx.ale.id && x.storage_type === 'cash');
+  const kubCash = w.find((x) => x.owner_type === 'family' && x.storage_type === 'cash');
+
+  assert.equal(alexCash.available_kopecks, 500000, 'личный кошелёк Александра +5000');
+  assert.equal(kubCash.available_kopecks, 1500000, 'кубышка +15000');
+  assert.equal(familyTotalMoney(ctx.fid), 2000000, 'общая сумма выросла ровно на 20000, а не на 40000');
+});
+
+/* ============ Сценарий Б. Доход на карту ============ */
+test('Б: доход10000 на карту, себе 2000, в кубышку 8000 — без повторного учёта', () => {
+  const inc = income(ctx.dar.id, 1000000, 'card', { kept: 200000, family: 800000 });
+  assert.equal(inc.status, 'distributed');
+
+  const w = wallets.listWallets(ctx.fid);
+  const darCard = w.find((x) => x.owner_member_id === ctx.dar.id && x.storage_type === 'card');
+  const kubCard = w.find((x) => x.owner_type === 'family' && x.storage_type === 'card');
+
+  assert.equal(darCard.available_kopecks, 200000);
+  assert.equal(kubCard.available_kopecks, 800000);
+  assert.equal(familyTotalMoney(ctx.fid), 1000000, 'доход учтён один раз');
+});
+
+test('Б2: повторная отправка формы (одинаковый request_id) не создаёт второй доход', () => {
+  const payload = {
+    member_id: ctx.dar.id, received_at: ctx.today, amount_kopecks: 1000000,
+    storage_type: 'card', kept_kopecks: 200000, family_kopecks: 800000,
+  };
+  const first = incomes.createIncome(ctx.fid, { ...payload }, 'req-б-1');
+  const second = incomes.createIncome(ctx.fid, { ...payload }, 'req-б-1');
+  assert.equal(second.id, first.id, 'повторный request_id возвращает ту же запись');
+  assert.equal(incomes.listIncomes(ctx.fid).length, 1, 'запись одна');
+  assert.equal(familyTotalMoney(ctx.fid), 1000000, 'двойной учёт исключён');
+});
+
+/* ============ Сценарий В. Перевод карманных денег ============ */
+test('В: перевод3000 из кубышки Саше — остатки меняются, доходы/расходы нет', () => {
+  income(ctx.dar.id, 1000000, 'cash', { kept: 0, family: 1000000 });
+  const beforeIncome = incomes.listIncomes(ctx.fid).reduce((s, i) => s + i.amount_kopecks, 0);
+  const beforeExpense = expenses.listExpenses(ctx.fid).reduce((s, e) => s + e.amount_kopecks, 0);
+  const beforeTotal = familyTotalMoney(ctx.fid);
+
+  transfers.createTransfer(ctx.fid, {
+    from_wallet_id: ctx.kubCash.id,
+    to_wallet_id: ctx.findWallet('member', 'cash', ctx.sas.id).id,
+    amount_kopecks: 300000, transferred_at: ctx.today,
+  });
+
+  const w = wallets.listWallets(ctx.fid);
+  const kubCash = w.find((x) => x.id === ctx.kubCash.id);
+  const sasCash = w.find((x) => x.owner_member_id === ctx.sas.id && x.storage_type === 'cash');
+  assert.equal(kubCash.available_kopecks, 700000, 'кубышка −3000');
+  assert.equal(sasCash.available_kopecks, 300000, 'кошелёк Саши +3000');
+  assert.equal(familyTotalMoney(ctx.fid), beforeTotal, 'общая сумма не изменилась');
+
+  const afterIncome = incomes.listIncomes(ctx.fid).reduce((s, i) => s + i.amount_kopecks, 0);
+  const afterExpense = expenses.listExpenses(ctx.fid).reduce((s, e) => s + e.amount_kopecks, 0);
+  assert.equal(afterIncome, beforeIncome, 'доходы не изменились');
+  assert.equal(afterExpense, beforeExpense, 'расходы не изменились');
+});
+
+/* ============ Сценарий Г. Семейная покупка ============ */
+test('Г: продукты850 из кубышки — семейный остаток −850, категория «Продукты»', () => {
+  income(ctx.dar.id, 500000, 'card', { kept: 0, family: 500000 });
+  fillExamples(ctx.fid);
+  const cat = references.listCategories(ctx.fid).find((c) => c.name === 'Продукты');
+
+  const exp = expenses.createExpense(ctx.fid, {
+    scope: 'family', member_id: ctx.dar.id, wallet_id: ctx.kubCard.id,
+    category_id: cat.id, amount_kopecks: 85000, spent_at: ctx.today, purpose: 'Продукты на неделю',
+  });
+  assert.equal(exp.category_name, 'Продукты');
+
+  const w = wallets.listWallets(ctx.fid);
+  assert.equal(w.find((x) => x.id === ctx.kubCard.id).available_kopecks, 415000, 'кубышка −850');
+  assert.equal(familyTotalMoney(ctx.fid), 415000);
+});
+
+/* ============ Сценарий Д. Резерв на цель ============ */
+test('Д: резерв5000 на цель — общая сумма сохранна, свободный остаток −5000; возврат возвращает', () => {
+  income(ctx.dar.id, 1000000, 'card', { kept: 0, family: 1000000 });
+  const goal = goals.listGoals(ctx.fid).find((g) => g.name.includes('Обучение'));
+  const totalBefore = familyTotalMoney(ctx.fid);
+
+  goals.reserveOnGoal(ctx.fid, { goal_id: goal.id, wallet_id: ctx.kubCard.id, amount_kopecks: 500000 });
+
+  assert.equal(familyTotalMoney(ctx.fid), totalBefore, 'общая сумма денег не исчезла');
+  const w = wallets.listWallets(ctx.fid).find((x) => x.id === ctx.kubCard.id);
+  assert.equal(w.available_kopecks, 500000, 'свободный остаток −5000');
+  assert.equal(w.reserved_kopecks, 500000, 'зарезервировано +5000');
+  assert.equal(goals.getGoal(ctx.fid, goal.id).saved_kopecks, 500000);
+
+  // возврат резерва
+  goals.returnFromGoal(ctx.fid, { goal_id: goal.id, wallet_id: ctx.kubCard.id, amount_kopecks: 500000 });
+  const w2 = wallets.listWallets(ctx.fid).find((x) => x.id === ctx.kubCard.id);
+  assert.equal(w2.available_kopecks, 1000000, 'деньги вернулись в свободные средства');
+  assert.equal(w2.reserved_kopecks, 0);
+  assert.equal(familyTotalMoney(ctx.fid), totalBefore, 'общая сумма не изменилась');
+});
+
+test('Д2: целевое использование уменьшает общую сумму (деньги ушли), но не расход', () => {
+  income(ctx.dar.id, 1000000, 'card', { kept: 0, family: 1000000 });
+  const goal = goals.listGoals(ctx.fid).find((g) => g.name.includes('Обучение'));
+  goals.reserveOnGoal(ctx.fid, { goal_id: goal.id, wallet_id: ctx.kubCard.id, amount_kopecks: 500000 });
+  const before = familyTotalMoney(ctx.fid);
+
+  goals.useGoalFunds(ctx.fid, { goal_id: goal.id, wallet_id: ctx.kubCard.id, amount_kopecks: 300000 });
+  assert.equal(familyTotalMoney(ctx.fid), before - 300000, 'деньги физически ушли на цель');
+  assert.equal(expenses.listExpenses(ctx.fid).length, 0, 'как обычный расход не записано');
+  const hist = goals.goalHistory(ctx.fid, goal.id);
+  assert.equal(hist.find((h) => h.type === 'usage').amount_kopecks, 300000);
+});
+
+/* ============ Сценарий Е. Регулярный платёж ============ */
+test('Е: ежемесячный платёж — одна фактическая операция, повторное нажатие без дубля', () => {
+  income(ctx.dar.id, 1000000, 'card', { kept: 0, family: 1000000 });
+  const settings = getSettings(ctx.fid);
+  const up = obligations.upcoming(ctx.fid, { horizonDays: settings.horizon_days, lookbackDays: 400 });
+  const rent = up.find((u) => u.name === 'Квартира');
+  assert.ok(rent, 'платёж показан в ближайших обязательствах');
+  assert.equal(rent.action, 'pay');
+
+  const expBefore = expenses.listExpenses(ctx.fid).length;
+  const first = obligations.markPaid(ctx.fid, rent.period_id, { amount_kopecks: 500000, wallet_id: ctx.kubCard.id });
+  assert.equal(first.already_paid, false);
+  const expAfter = expenses.listExpenses(ctx.fid).length;
+  assert.equal(expAfter, expBefore + 1, 'создана ровно одна операция расхода');
+
+  const second = obligations.markPaid(ctx.fid, rent.period_id, { amount_kopecks: 500000, wallet_id: ctx.kubCard.id });
+  assert.equal(second.already_paid, true, 'повторное нажатие — идемпотентно');
+  assert.equal(expenses.listExpenses(ctx.fid).length, expAfter, 'дубликата нет');
+  assert.equal(second.expense_id, first.expense_id, 'связана та же операция');
+
+  const w = wallets.listWallets(ctx.fid).find((x) => x.id === ctx.kubCard.id);
+  assert.equal(w.available_kopecks, 500000, 'из кубышки списано ровно 5000');
+});
+
+test('Е2: действие «проверить» не создаёт расход', () => {
+  const up = obligations.upcoming(ctx.fid, { horizonDays: 60, lookbackDays: 400 });
+  const check = up.find((u) => u.name.includes('ВТБ'));
+  assert.ok(check, 'проверка показана в списке');
+  assert.equal(check.action, 'check');
+  const before = expenses.listExpenses(ctx.fid).length;
+  obligations.markChecked(ctx.fid, check.period_id);
+  assert.equal(expenses.listExpenses(ctx.fid).length, before, 'расход не создан');
+});
+
+test('Е3: оплата-перевод (транспортная карта) создаёт перевод, а не семейный расход', () => {
+  income(ctx.dar.id, 1000000, 'cash', { kept: 0, family: 1000000 });
+  const up = obligations.upcoming(ctx.fid, { horizonDays: 60, lookbackDays: 400 });
+  const transport = up.find((u) => u.name.toLowerCase().includes('транспортн'));
+  assert.ok(transport, 'обязательство найдено');
+  assert.equal(transport.pay_kind, 'transfer');
+
+  const famExpBefore = expenses.listExpenses(ctx.fid).filter((e) => e.scope === 'family')
+    .reduce((s, e) => s + e.amount_kopecks, 0);
+  const totalBefore = familyTotalMoney(ctx.fid);
+
+  obligations.markPaid(ctx.fid, transport.period_id, { amount_kopecks: 100000 });
+
+  const famExpAfter = expenses.listExpenses(ctx.fid).filter((e) => e.scope === 'family')
+    .reduce((s, e) => s + e.amount_kopecks, 0);
+  assert.equal(famExpAfter, famExpBefore, 'семейный расход не вырос');
+  assert.equal(familyTotalMoney(ctx.fid), totalBefore, 'перевод не меняет общую сумму');
+
+  const w = wallets.listWallets(ctx.fid);
+  const sasCard = w.find((x) => x.owner_member_id === ctx.sas.id && x.storage_type === 'card');
+  assert.equal(sasCard.available_kopecks, 100000, 'деньги ушли Саше на карту');
+  const kub = w.find((x) => x.id === ctx.kubCash.id);
+  assert.equal(kub.available_kopecks, 900000, 'кубышка уменьшилась');
+});
+
+test('Е4: отмена оплаты удаляет операцию и возвращает период в «ожидает»', () => {
+  income(ctx.dar.id, 1000000, 'card', { kept: 0, family: 1000000 });
+  const up = obligations.upcoming(ctx.fid, { horizonDays: 60, lookbackDays: 400 });
+  const rent = up.find((u) => u.name === 'Квартира');
+  const before = familyTotalMoney(ctx.fid);
+  obligations.markPaid(ctx.fid, rent.period_id, { amount_kopecks: 500000, wallet_id: ctx.kubCard.id });
+  assert.notEqual(familyTotalMoney(ctx.fid), before);
+
+  obligations.undoPayment(ctx.fid, rent.period_id);
+  assert.equal(familyTotalMoney(ctx.fid), before, 'средства возвращены');
+  const pend = obligations.upcoming(ctx.fid, { horizonDays: 60, lookbackDays: 400 });
+  assert.ok(pend.find((u) => u.period_id === rent.period_id), 'период снова «ожидает»');
+});
+
+/* ============ Сценарий Ж. Исправление операции ============ */
+test('Ж: изменение суммы и категории расхода корректно пересчитывает остатки', () => {
+  income(ctx.dar.id, 500000, 'card', { kept: 0, family: 500000 });
+  fillExamples(ctx.fid);
+  const catProducts = references.listCategories(ctx.fid).find((c) => c.name === 'Продукты');
+  const catNet = references.listCategories(ctx.fid).find((c) => c.name === 'Интернет');
+
+  const exp = expenses.createExpense(ctx.fid, {
+    scope: 'family', member_id: ctx.dar.id, wallet_id: ctx.kubCard.id,
+    category_id: catProducts.id, amount_kopecks: 85000, spent_at: ctx.today,
+  });
+  assert.equal(walletAvailable(ctx.kubCard.id), 415000);
+
+  const updated = expenses.updateExpense(ctx.fid, exp.id, {
+    amount_kopecks: 120000, category_id: catNet.id,
+  });
+  assert.equal(updated.amount_kopecks, 120000);
+  assert.equal(updated.category_name, 'Интернет');
+  assert.equal(walletAvailable(ctx.kubCard.id), 380000, 'остаток пересчитан: 5000 − 1200');
+
+  const a = analytics.getAnalytics(ctx.fid, { monthKey: todayISO().slice(0, 7) });
+  assert.equal(a.totals.family_expense_kopecks, 120000, 'аналитика видит новую сумму');
+  const catRow = a.by_category.find((c) => c.name === 'Интернет');
+  assert.equal(catRow.spent_kopecks, 120000);
+
+  expenses.deleteExpense(ctx.fid, exp.id);
+  assert.equal(walletAvailable(ctx.kubCard.id), 500000, 'после удаления остаток восстановлен');
+  const a2 = analytics.getAnalytics(ctx.fid, { monthKey: todayISO().slice(0, 7) });
+  assert.equal(a2.totals.family_expense_kopecks, 0);
+});
+
+/* ============ Нераспределённый доход ============ */
+test('доход без распределения: статус «не распределено», остатки не искажены', () => {
+  const inc = income(ctx.ale.id, 700000, 'cash');
+  assert.equal(inc.status, 'undistributed');
+  assert.equal(familyTotalMoney(ctx.fid), 0, 'деньги ещё не в кошельках');
+  assert.equal(summary.getSummary(ctx.fid).totals.undistributed_income_kopecks, 700000);
+
+  incomes.distributeIncome(ctx.fid, inc.id, { kept_kopecks: 200000, family_kopecks: 500000 });
+  assert.equal(familyTotalMoney(ctx.fid), 700000, 'после распределения сумма появилась');
+  const w = wallets.listWallets(ctx.fid);
+  assert.equal(w.find((x) => x.owner_member_id === ctx.ale.id && x.storage_type === 'cash').available_kopecks, 200000);
+  assert.equal(w.find((x) => x.owner_type === 'family' && x.storage_type === 'cash').available_kopecks, 500000);
+});
+
+test('изменение суммы распределённого дохода без нового распределения снимает распределение', () => {
+  const inc = income(ctx.ale.id, 700000, 'cash', { kept: 200000, family: 500000 });
+  assert.equal(familyTotalMoney(ctx.fid), 700000);
+
+  const updated = incomes.updateIncome(ctx.fid, inc.id, { amount_kopecks: 900000 });
+  assert.equal(updated.status, 'undistributed', 'распределение снято при изменении суммы');
+  assert.equal(familyTotalMoney(ctx.fid), 0, 'проводки убраны, остатки пересчитаны');
+
+  incomes.distributeIncome(ctx.fid, inc.id, { kept_kopecks: 400000, family_kopecks: 500000 });
+  assert.equal(familyTotalMoney(ctx.fid), 900000);
+});
+
+test('удаление дохода возвращает остатки в исходное состояние', () => {
+  const inc = income(ctx.dar.id, 300000, 'card', { kept: 100000, family: 200000 });
+  assert.equal(familyTotalMoney(ctx.fid), 300000);
+  incomes.deleteIncome(ctx.fid, inc.id);
+  assert.equal(familyTotalMoney(ctx.fid), 0);
+  const w = wallets.listWallets(ctx.fid);
+  assert.equal(w.find((x) => x.id === ctx.kubCard.id).available_kopecks, 0);
+});
+
+/* ============ Защита от некорректных операций ============ */
+test('нельзя потратить больше, чем есть на кошельке', () => {
+  income(ctx.dar.id, 100000, 'card', { kept: 0, family: 100000 });
+  assert.throws(() => expenses.createExpense(ctx.fid, {
+    scope: 'family', member_id: ctx.dar.id, wallet_id: ctx.kubCard.id,
+    amount_kopecks: 150000, spent_at: ctx.today,
+  }), /Недостаточно доступных средств/);
+
+  assert.throws(() => transfers.createTransfer(ctx.fid, {
+    from_wallet_id: ctx.kubCard.id, to_wallet_id: ctx.kubCash.id,
+    amount_kopecks: 150000, transferred_at: ctx.today,
+  }), /Недостаточно доступных средств/);
+
+  const goal = goals.listGoals(ctx.fid)[0];
+  assert.throws(() => goals.reserveOnGoal(ctx.fid, {
+    goal_id: goal.id, wallet_id: ctx.kubCard.id, amount_kopecks: 150000,
+  }), /Недостаточно доступных средств/);
+});
+
+test('семейный расход нельзя провести с личного кошелька и наоборот', () => {
+  income(ctx.ale.id, 100000, 'cash', { kept: 100000, family: 0 });
+  const alexCash = ctx.findWallet('member', 'cash', ctx.ale.id);
+  assert.throws(() => expenses.createExpense(ctx.fid, {
+    scope: 'family', member_id: ctx.ale.id, wallet_id: alexCash.id,
+    amount_kopecks: 1000, spent_at: ctx.today,
+  }), /из кошелька кубышки/);
+
+  assert.throws(() => expenses.createExpense(ctx.fid, {
+    scope: 'personal', member_id: ctx.sas.id, wallet_id: alexCash.id,
+    amount_kopecks: 1000, spent_at: ctx.today,
+  }), /личного кошелька этого участника/);
+});
+
+test('некорректные суммы и даты отклоняются', () => {
+  assert.throws(() => income(ctx.ale.id, -100, 'cash'), /сумма/i);
+  assert.throws(() => income(ctx.ale.id, 100.5, 'cash'), /сумма/i);
+  assert.throws(() => incomes.createIncome(ctx.fid, {
+    member_id: ctx.ale.id, received_at: '12.05.2026', amount_kopecks: 100, storage_type: 'cash',
+  }), /датой/i);
+  assert.throws(() => incomes.createIncome(ctx.fid, {
+    member_id: ctx.ale.id, received_at: ctx.today, amount_kopecks: 1000,
+    storage_type: 'cash', kept_kopecks: 400, family_kopecks: 400,
+  }), /равняться сумме дохода/);
+});
+
+/* ============ Инварианты модели ============ */
+test('инвариант: общая сумма = распределённые доходы − расходы − целевые использования', () => {
+  income(ctx.dar.id, 1000000, 'card', { kept: 200000, family: 800000 });
+  income(ctx.ale.id, 500000, 'cash', { kept: 500000, family: 0 });
+  fillExamples(ctx.fid);
+  const cat = references.listCategories(ctx.fid).find((c) => c.name === 'Продукты');
+  expenses.createExpense(ctx.fid, {
+    scope: 'family', member_id: ctx.dar.id, wallet_id: ctx.kubCard.id,
+    category_id: cat.id, amount_kopecks: 300000, spent_at: ctx.today,
+  });
+  expenses.createExpense(ctx.fid, {
+    scope: 'personal', member_id: ctx.ale.id, wallet_id: ctx.findWallet('member', 'cash', ctx.ale.id).id,
+    amount_kopecks: 50000, spent_at: ctx.today,
+  });
+  transfers.createTransfer(ctx.fid, {
+    from_wallet_id: ctx.kubCard.id, to_wallet_id: ctx.findWallet('member', 'cash', ctx.sas.id).id,
+    amount_kopecks: 100000, transferred_at: ctx.today,
+  });
+  const goal = goals.listGoals(ctx.fid)[0];
+  goals.reserveOnGoal(ctx.fid, { goal_id: goal.id, wallet_id: ctx.kubCard.id, amount_kopecks: 200000 });
+  goals.useGoalFunds(ctx.fid, { goal_id: goal.id, wallet_id: ctx.kubCard.id, amount_kopecks: 50000 });
+
+  const db = getDb();
+  const distributed = db.prepare(`SELECT COALESCE(SUM(kept_kopecks + family_kopecks), 0) AS s FROM incomes
+                                  WHERE family_id = ? AND distributed_at IS NOT NULL`).get(ctx.fid).s;
+  const spent = db.prepare(`SELECT COALESCE(SUM(amount_kopecks), 0) AS s FROM expenses WHERE family_id = ?`).get(ctx.fid).s;
+  const used = db.prepare(`SELECT COALESCE(SUM(amount_kopecks), 0) AS s FROM goal_transactions
+                           WHERE family_id = ? AND type = 'usage'`).get(ctx.fid).s;
+
+  assert.equal(familyTotalMoney(ctx.fid), distributed - spent - used,
+    'модель исключает двойной учёт при любых комбинациях операций');
+  // переводы и резервы не входят в формулу — значит, не искажают её
+  void spent;
+});
+
+test('главная сводка: цифры соответствуют данным', () => {
+  income(ctx.dar.id, 1000000, 'card', { kept: 200000, family: 800000 });
+  const s = summary.getSummary(ctx.fid);
+  assert.equal(s.totals.all_money_kopecks, 1000000);
+  assert.equal(s.totals.kubyshka_kopecks, 800000);
+  assert.equal(s.totals.personal_total_kopecks, 200000);
+  assert.equal(s.totals.reserved_total_kopecks, 0);
+  assert.equal(s.totals.free_after_reserves_kopecks, 1000000);
+  assert.ok(s.recommendation.recommended_kopecks >= 0);
+  assert.ok(Array.isArray(s.recommendation.explanation) && s.recommendation.explanation.length > 0);
+});
+
+test('личные расходы не попадают в семейную аналитику', () => {
+  income(ctx.sas.id, 100000, 'cash', { kept: 100000, family: 0 });
+  expenses.createExpense(ctx.fid, {
+    scope: 'personal', member_id: ctx.sas.id, wallet_id: ctx.findWallet('member', 'cash', ctx.sas.id).id,
+    amount_kopecks: 30000, spent_at: ctx.today,
+  });
+  const a = analytics.getAnalytics(ctx.fid, { monthKey: todayISO().slice(0, 7) });
+  assert.equal(a.totals.family_expense_kopecks, 0);
+  assert.equal(a.totals.personal_expense_kopecks, 30000);
+});
+
+/* ============ Напоминания ============ */
+test('напоминания создаются из обязательств и гаснут при оплате', () => {
+  // напоминание за2 дня до «Квартиры»
+  const obs = obligations.listObligations(ctx.fid);
+  const rent = obs.find((o) => o.name === 'Квартира');
+  obligations.updateObligation(ctx.fid, rent.id, { remind_before_days: 2 });
+
+  const list = reminders.listReminders(ctx.fid, {});
+  const rentReminders = list.filter((r) => r.text.includes('Квартира'));
+  assert.ok(rentReminders.length > 0, 'напоминание создано');
+  assert.ok(rentReminders.every((r) => r.source === 'obligation'));
+
+  const up = obligations.upcoming(ctx.fid, { horizonDays: 60, lookbackDays: 400 });
+  // берём период, у которого напоминание существует (создаётся для дат не старше 31 дня)
+  const period = up.find((u) => u.name === 'Квартира' && u.due_date >= addDaysISO(ctx.today, -31));
+  assert.ok(period, 'найден период с напоминанием');
+  income(ctx.dar.id, 1000000, 'card', { kept: 0, family: 1000000 });
+  obligations.markPaid(ctx.fid, period.period_id, { amount_kopecks: 500000, wallet_id: ctx.kubCard.id });
+
+  const after = reminders.listReminders(ctx.fid, {});
+  const paidReminder = after.find((r) => r.source_period_id === period.period_id);
+  assert.ok(paidReminder, 'напоминание оплаченного периода существует');
+  assert.equal(paidReminder.status, 'done', 'напоминание оплаченного платежа закрыто');
+  // будущие периоды той же квартплаты остаются активными
+  const futureRent = after.filter((r) => r.text.includes('Квартира') && r.id !== paidReminder.id);
+  assert.ok(futureRent.length > 0, 'будущие напоминания сохранены');
+  assert.ok(futureRent.every((r) => r.status !== 'done'));
+});
+
+test('ручное напоминание: создание, перенос, выполнение', () => {
+  const r1 = reminders.createReminder(ctx.fid, {
+    date: addDaysISO(ctx.today, 1), text: 'Проверить баланс', member_id: ctx.ale.id,
+  });
+  assert.equal(r1.status, 'pending');
+  const postponed = reminders.postponeReminder(ctx.fid, r1.id, addDaysISO(ctx.today, 3));
+  assert.equal(postponed.status, 'postponed');
+  assert.equal(postponed.date, addDaysISO(ctx.today, 3));
+  const done = reminders.markDone(ctx.fid, r1.id);
+  assert.equal(done.status, 'done');
+});
+
+/* ============ Даты обязательств ============ */
+test('день платежа ограничивается последним днём месяца; 0 = последний день', () => {
+  assert.equal(dueDateInMonth(2024, 2, 31), '2024-02-29');
+  assert.equal(dueDateInMonth(2026, 2, 31), '2026-02-28');
+  assert.equal(dueDateInMonth(2026, 4, 31), '2026-04-30');
+  assert.equal(dueDateInMonth(2026, 12, 0), '2026-12-31');
+  assert.equal(dueDateInMonth(2026, 5, 0), '2026-05-31');
+});
+
+test('обязательство с последним днём месяца создаёт период с корректной датой', () => {
+  const up = obligations.upcoming(ctx.fid, { horizonDays: 120, lookbackDays: 400 });
+  const transport = up.find((u) => u.name.toLowerCase().includes('транспортн'));
+  assert.ok(transport);
+  const [y, m] = transport.due_date.split('-').map(Number);
+  const lastDay = new Date(y, m, 0).getDate();
+  assert.equal(Number(transport.due_date.slice(8)), lastDay, 'дата — последний день месяца');
+});

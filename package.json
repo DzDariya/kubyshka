@@ -1,0 +1,23 @@
+{
+  "name": "kubyshka",
+  "version": "0.1.0",
+  "private": true,
+  "description": "«Кубышка» — семейный финансовый трекер: локальное веб-приложение (MVP)",
+  "license": "UNLICENSED",
+  "type": "commonjs",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "start:demo": "node src/index.js --demo",
+    "seed:demo": "node src/seed-demo.js",
+    "migrate": "node src/db/migrate-cli.js",
+    "backup": "node src/backup.js",
+    "test": "node --test --test-concurrency=1 test/"
+  },
+  "engines": {
+    "node": ">=22.5"
+  },
+  "dependencies": {
+    "express": "^5.1.0"
+  }
+}

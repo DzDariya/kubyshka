@@ -1,0 +1,166 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  «Кубышка» — единая библиотека иконок категорий (ТЗ п.20).
+  Линейные иконки 24×24, окрашиваются currentColor/цветом категории.
+  Использование: <svg class="ic"><use href="/icons.svg#food"/></svg>
+  Список ключей отдаётся API: GET /api/icons (src/domain/icons.js).
+-->
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none">
+
+  <!-- еда и рестораны -->
+  <symbol id="food" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M7 3v7a2 2 0 0 0 4 0V3M9 10v11M17 3c-1.5 1-2 3-2 5v4h4V3M19 12v9"/>
+  </symbol>
+  <symbol id="groceries" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M4 8h16l-1.5 11.5a2 2 0 0 1-2 1.5H7.5a2 2 0 0 1-2-1.5L4 8zM8 8l2-4M16 8l-2-4"/>
+  </symbol>
+  <symbol id="coffee" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M4 9h13v6a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4V9zM17 10h2a2 2 0 0 1 0 4h-2M7 3v3M11 3v3"/>
+  </symbol>
+  <symbol id="restaurant" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3.5"/>
+  </symbol>
+
+  <!-- транспорт -->
+  <symbol id="transport" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M4 16v-3l2-5h12l2 5v3M4 16h16M4 16v2M20 16v2M6 13h2M16 13h2"/>
+    <circle cx="7.5" cy="16" r="1.5"/><circle cx="16.5" cy="16" r="1.5"/>
+  </symbol>
+  <symbol id="fuel" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M5 21V5a2 2 0 0 1 2-2h5a2 2 0 0 1 2 2v16M3 21h13M7 7h5M14 9h3a2 2 0 0 1 2 2v5a1.5 1.5 0 0 0 3 0V9l-3-3"/>
+  </symbol>
+  <symbol id="taxi" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M4 17v-3l2-5h12l2 5v3M4 17h16M9 9V6h6v3M4 17v2M20 17v2"/>
+    <circle cx="7.5" cy="17" r="1.2"/><circle cx="16.5" cy="17" r="1.2"/>
+  </symbol>
+  <symbol id="metro" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="5" y="3" width="14" height="14" rx="3"/><path d="M5 11h14M8 7h3M13 7h3M8 14h.01M16 14h.01M7 17l-2 4M17 17l2 4"/>
+  </symbol>
+
+  <!-- дом и счета -->
+  <symbol id="home" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M3 11l9-7 9 7M5 10v10h14V10M10 20v-6h4v6"/>
+  </symbol>
+  <symbol id="utilities" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/>
+  </symbol>
+  <symbol id="water" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 3s6 6.5 6 11a6 6 0 0 1-12 0c0-4.5 6-11 6-11z"/>
+  </symbol>
+  <symbol id="internet" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/>
+  </symbol>
+  <symbol id="phone" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M10.5 5.5h3M11 18.5h2"/>
+  </symbol>
+
+  <!-- здоровье и спорт -->
+  <symbol id="health" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 21S4 15.5 4 9.5A4.5 4.5 0 0 1 12 7a4.5 4.5 0 0 1 8 2.5C20 15.5 12 21 12 21z"/>
+  </symbol>
+  <symbol id="pharmacy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="3" y="9" width="18" height="7" rx="3.5" transform="rotate(-45 12 12)"/>
+    <path d="M9.5 8.5l6 6"/>
+  </symbol>
+  <symbol id="sport" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M3 9v6M6 7v10M18 7v10M21 9v6M6 12h12"/>
+  </symbol>
+
+  <!-- семья и образование -->
+  <symbol id="children" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="12" cy="6.5" r="3"/><path d="M12 9.5V16M8 12.5h8M10 21l2-5 2 5"/>
+  </symbol>
+  <symbol id="education" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M2 8.5L12 4l10 4.5L12 13 2 8.5zM6 10.5V16c0 1.5 3 3 6 3s6-1.5 6-3v-5.5"/>
+  </symbol>
+  <symbol id="books" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 6c-2-1.5-5-2-8-1.5v13C7 17 10 17.5 12 19c2-1.5 5-2 8-1.5v-13C17 4 14 4.5 12 6zM12 6v13"/>
+  </symbol>
+
+  <!-- одежда и красота -->
+  <symbol id="clothing" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M9 3l3 2 3-2 5 3-2 4-2-1v11H8V9L6 10 4 6l5-3z"/>
+  </symbol>
+  <symbol id="shoes" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M2 16v-5h4l3 2h4c3 0 6 1.5 7 3v1H3a1 1 0 0 1-1-1zM6 11V8"/>
+  </symbol>
+  <symbol id="beauty" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M9 3h6v4H9zM8 7h8v13a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1V7zM12 11v5"/>
+  </symbol>
+
+  <!-- подарки, питомцы, досуг -->
+  <symbol id="gifts" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="3" y="8" width="18" height="4" rx="1"/><path d="M5 12v8h14v-8M12 8v12M12 8c-1.5-3-6-3.5-6 0M12 8c1.5-3 6-3.5 6 0"/>
+  </symbol>
+  <symbol id="pets" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <ellipse cx="7" cy="9" rx="2" ry="2.6"/><ellipse cx="12" cy="7.5" rx="2" ry="2.8"/><ellipse cx="17" cy="9" rx="2" ry="2.6"/>
+    <path d="M8 16.5c0-2.5 1.8-4 4-4s4 1.5 4 4-1.8 3.5-4 3.5-4-1-4-3.5z"/>
+  </symbol>
+  <symbol id="movies" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 9h18M7 5l2 4M13 5l2 4M10 12.5l4 2.5-4 2.5v-5z"/>
+  </symbol>
+  <symbol id="games" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="2.5" y="7.5" width="19" height="9" rx="4.5"/><path d="M7 10v3M5.5 11.5h3M16 11h.01M18 13h.01"/>
+  </symbol>
+  <symbol id="travel" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M10 20l1.5-4.5L5 14l-1.5 2 5 2.5 1 .5-.5 2 1.5 1 1.5-3.5 4.5 1 1-1.5-6-4.5 4.5-2.5.5-3L20 5l-6.5 6-4.5-1.5-1 1.5 3.5 2.5L10 20z"/>
+  </symbol>
+
+  <!-- деньги и работа -->
+  <symbol id="finance" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M4 20V10M10 20V4M16 20v-8M22 20H2"/>
+  </symbol>
+  <symbol id="bank" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M3 9l9-5 9 5H3zM5 9v8M9.5 9v8M14.5 9v8M19 9v8M3 20h18M3 17h18"/>
+  </symbol>
+  <symbol id="salary" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="2.5" y="6" width="19" height="12" rx="2"/><circle cx="12" cy="12" r="2.8"/><path d="M6 9v6M18 9v6"/>
+  </symbol>
+  <symbol id="freelance" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M2 20h20M9 9l-2 2 2 2M15 9l2 2-2 2"/>
+  </symbol>
+  <symbol id="business" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="2.5" y="7" width="19" height="13" rx="2"/><path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2M2.5 12h19M12 11v2"/>
+  </symbol>
+  <symbol id="investment" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M3 17l6-6 4 4 7-7M15 8h5v5"/>
+  </symbol>
+  <symbol id="rental" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="8" cy="8" r="4.5"/><path d="M11.5 11.5L20 20M17 17l2-2M14.5 14.5l2-2"/>
+  </symbol>
+  <symbol id="cashback" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M4 12a8 8 0 1 1 2.5 5.8"/><path d="M4 7v5h5"/><path d="M12 8v8M14 9.5c0-1-1-1.5-2-1.5s-2 .6-2 1.6c0 2 4 1.4 4 3.4 0 1-1 1.5-2 1.5s-2-.5-2-1.5"/>
+  </symbol>
+  <symbol id="refund" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M20 12a8 8 0 1 0-2.5 5.8"/><path d="M20 7v5h-5"/>
+  </symbol>
+  <symbol id="sale" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M3 11.5V3h8.5L21 12.5 12.5 21 3 11.5zM7.5 7.5h.01"/>
+  </symbol>
+  <symbol id="savings" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M4 10h16v8a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3v-8zM4 10l2-4h12l2 4M12 13v4M12 13l-1.5-1.5M12 13l1.5-1.5"/>
+  </symbol>
+  <symbol id="subscriptions" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M4 12a8 8 0 0 1 13.7-5.6M20 12a8 8 0 0 1-13.7 5.6"/><path d="M18 3v4h-4M6 21v-4h4"/>
+  </symbol>
+
+  <!-- прочее -->
+  <symbol id="other" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.3 2.4c-.6.2-.8.7-.8 1.3v.3M12 17h.01"/>
+  </symbol>
+  <symbol id="gift-income" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 3v18M5 8h14M5 8c0 4 2.5 7 7 7s7-3 7-7M8 21h8"/>
+  </symbol>
+  <symbol id="second-job" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="8" cy="7" r="3"/><path d="M2.5 19c0-3 2.5-5 5.5-5s5.5 2 5.5 5M16 6.5a3 3 0 0 1 0 6M17 14.5c2.5.5 4.5 2.4 4.5 4.5"/>
+  </symbol>
+  <symbol id="taxes" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M6 3h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM8 8h8M8 12h8M8 16h4"/>
+  </symbol>
+  <symbol id="credit" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="2.5" y="5" width="19" height="14" rx="2"/><path d="M2.5 9.5h19M6 15h4"/>
+  </symbol>
+  <symbol id="debt" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="12" cy="12" r="9"/><path d="M15 9.5c-.6-1-1.7-1.5-3-1.5-1.8 0-3 1-3 2.3 0 3 6 1.7 6 4.7 0 1.3-1.2 2.5-3 2.5-1.3 0-2.4-.5-3-1.5M12 6.5v11"/>
+  </symbol>
+</svg>

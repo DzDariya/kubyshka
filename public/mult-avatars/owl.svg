@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Сова">
+  <circle cx="64" cy="64" r="64" fill="#B99A59"/>
+  <ellipse cx="64" cy="72" rx="42" ry="44" fill="#173C30"/>
+  <path d="M26 44 L34 22 L48 40 Z" fill="#173C30"/>
+  <path d="M102 44 L94 22 L80 40 Z" fill="#173C30"/>
+  <circle cx="46" cy="60" r="17" fill="#E8E0D0"/>
+  <circle cx="82" cy="60" r="17" fill="#E8E0D0"/>
+  <circle cx="46" cy="60" r="8" fill="#0F2A21"/>
+  <circle cx="82" cy="60" r="8" fill="#0F2A21"/>
+  <circle cx="49" cy="57" r="3" fill="#E8E0D0"/>
+  <circle cx="85" cy="57" r="3" fill="#E8E0D0"/>
+  <path d="M64 70 l-7 6 h14 Z" fill="#B99A59"/>
+  <path d="M40 96 Q64 108 88 96" stroke="#B99A59" stroke-width="4" fill="none" stroke-linecap="round"/>
+</svg>

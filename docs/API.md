@@ -1,0 +1,104 @@
+# REST API (docs/API.md)
+
+Базовый адрес: `/api` (например `http://localhost:3000/api/health`).
+Все ответы — JSON, коды: 200/201 — успех, 400 — ошибка данных,
+401 — нет/не та сессия, 403 — нет прав, 404 — не найдено.
+
+Формат ошибки: `{"error": "текст на русском", "code": "unauthorized"}`.
+
+## Аутентификация
+
+Заголовок запросов: `Authorization: Bearer <token>`.
+
+**Публичные маршруты** (без сессии, всегда):
+
+| Метод | Путь | Тело / ответ |
+|---|---|---|
+| GET | `/api/health` | `{ok, demo_mode, auth_mode}` |
+| GET | `/api/auth/members` | участники для приветствия: `[{id, name, display_name, role, avatar…}]` — без финансовых данных |
+| POST | `/api/auth/login` | `{member_id, pin, device?}` → `{token, member, session}` |
+| POST | `/api/auth/recover` | `{member_id, code, new_pin}` → смена PIN по одноразовому коду; **роль не меняется** |
+| POST | `/api/auth/telegram/login` | `{init_data}` → `{token, member}` — вход только для привязанного аккаунта, `init_data` проверяется HMAC-SHA256 (`WebAppData`), окно 24 ч |
+| GET | `/api/auth/me` | без сессии → 401; с сессией → `{member, expires_at}` |
+| GET | `/api/members/:id/avatar` | файл аватара (картинка, не JSON) |
+
+**Сессионные маршруты** (требуют `Authorization`):
+
+| Метод | Путь | Тело / ответ |
+|---|---|---|
+| POST | `/api/auth/logout` | отзывает текущую сессию → `{ok:true}` |
+| GET | `/api/auth/sessions` | `{items:[{id, device, created_at, last_seen_at, expires_at, current}]}` — активные сессии (мультиустройство) |
+| POST | `/api/auth/pin` | `{current_pin, new_pin}` — смена собственного PIN |
+| POST | `/api/auth/members/:id/reset-pin` | `{new_pin}` — только admin; закрывает сессии участника |
+| POST | `/api/auth/members/:id/recovery-codes` | только admin → `{member_id, codes:[...]}` (показываются один раз) |
+| POST | `/api/auth/telegram/link` | `{init_data}` — привязка Telegram к своему аккаунту |
+| POST | `/api/auth/telegram/unlink` | `{ok:true}` — отвязка |
+
+`AUTH_MODE=required` (по умолчанию): любой непубличный путь без валидной
+сессии → **401**. Подмена `X-Actor-Id` при живой сессии → **403**:
+идентичность и роль определяются только токеном.
+
+## Права (проверяются на сервере при каждом запросе)
+
+- **admin** (Дарья): всё, включая `/api/settings`, `/api/family`,
+  справочники, `/api/activity`, полную аналитику и все участники.
+- **member** (Александр, Саша): своя «кубышка» (семейные кошельки,
+  доходы, расходы, платежи, цели, аналитика) + строго свои личные
+  кошельки/доходы/расходы. Чужие личные данные отфильтровываются в SQL
+  по роли viewer — не на клиенте.
+- Скрытое для member → **403**: `GET /api/activity` (активность семьи),
+  `GET/POST/PATCH` `/api/settings`, `/api/family`, справочники,
+  `POST /api/setup/fill-examples`, операции с чужими аватарами/профилями.
+
+## Идемпотентность
+
+Формы шлют `request_id` (UUID). При повторе того же `request_id` сервер
+возвращает существующую запись: **200** + `idempotent_replay: true`;
+при первом создании — **201**.
+
+## Основные группы
+
+| Методы | Путь | Назначение |
+|---|---|---|
+| GET | `/api/bootstrap` | всё для старта SPA: семья, участники (с `hide_balance`), настройки, кошельки, справочники |
+| GET/POST/PATCH/DELETE | `/api/incomes`, `/api/incomes/:id` | доходы (`amount_kopecks`, `kept_kopecks`, `family_kopecks`, `received_at`, `storage_type`) |
+| POST | `/api/incomes/:id/distribute` | распределить «себе / в кубышку» |
+| GET/POST/PATCH/DELETE | `/api/expected-incomes`, `/api/expected-incomes/:id` | ожидаемые поступления: `{title, amount_kopecks?, expected_date, status}` |
+| POST | `/api/expected-incomes/:id/receive` | «Внести» → создаёт настоящий доход, статус `received` |
+| GET/POST/PATCH/DELETE | `/api/expenses`, `/api/expenses/:id` | расходы (`scope`: family — только из кубышки, personal — только свой кошелёк) |
+| GET/POST/PATCH/DELETE | `/api/transfers`, `/api/transfers/:id` | переводы (не доход и не расход) |
+| GET/POST | `/api/wallets` | остатки `{available, reserved, total}` по кошелькам |
+| POST | `/api/wallets/:id/archive` | архивировать кошелёк |
+| GET/POST/PATCH/DELETE | `/api/goals`, `/api/goals/:id/history` | цели и история операций |
+| POST | `/api/goals/:id/{reserve,return,usage}` | резерв/возврат/целевое использование |
+| GET/POST/PATCH/DELETE | `/api/obligations`, `/api/obligations/upcoming`, `/api/obligations/history` | регулярные платежи и периоды |
+| POST | `/api/obligation-periods/:id/{pay,check,skip,undo}` | оплата (идемпотентно, одна операция), проверка, пропуск, отмена |
+| GET/POST/PATCH/DELETE | `/api/reminders`, `/api/reminders/:id/{done,postpone}` | напоминания |
+| GET | `/api/summary` | сводка главной (в т.ч. `free_balance_threshold_kopecks`, предупреждения) |
+| GET | `/api/recommendation` | «сколько можно отложить» + объяснение |
+| GET | `/api/analytics?monthKey=ГГГГ-ММ` | план/факт, динамика, прогноз, предупреждения |
+| GET | `/api/tips` | финансовые подсказки (правила, без AI) |
+| GET | `/api/activity` | активность семьи — **только admin** |
+| GET/PUT/POST/DELETE | `/api/budgets` | месячные ориентиры (план по категориям) |
+| GET | `/api/icons` | `{items:[{key,label}]}` — галерея иконок категорий (SVG-спрайт `public/icons.svg`) |
+| GET/POST/PATCH/DELETE | `/api/sources` | источники доходов: `name`, `icon` (ключ галереи), `color` |
+| GET/POST/PATCH/DELETE | `/api/categories` | категории расходов: `name`, `icon`, `color`, `enabled` (admin) |
+| GET/POST/PATCH/DELETE | `/api/members`, `/api/members/:id` | участники и роли (admin) |
+| POST/GET/DELETE | `/api/members/:id/avatar`, `/api/members/:id/avatar/multi` | аватар: raw `image/png|jpeg|webp` ≤3 МБ / выбор из галереи |
+| PATCH | `/api/members/:id/profile` | `{display_name?, accent_color?, hide_balance?}` — свои настройки (маска сумм — только у себя) |
+| GET | `/api/mult-avatars` | галерея мульт-аватаров |
+| GET/PATCH | `/api/family`, `/api/settings` | семья и настройки (`horizon_days`, `free_balance_threshold_kopecks`, `budget_warn_percent`) — admin |
+| POST | `/api/setup/fill-examples` | «Заполнить примерами из ТЗ» — admin |
+
+## Денежные поля
+
+Все суммы — целые копейки в полях с суффиксом `_kopecks`
+(например `amount_kopecks: 150000` = 1 500,00 ₽). Клиент форматирует
+«1 500,00 ₽», при включённой маске сумм — `••• •••,•• ₽`.
+
+## Telegram
+
+`TELEGRAM_BOT_TOKEN` не задан → `/api/auth/telegram/*` отвечает, что
+Telegram не настроен (без ошибок). Схема проверки — README,
+раздел «Telegram Mini App». Бот не создаётся; веб-версия от Telegram
+не зависит.

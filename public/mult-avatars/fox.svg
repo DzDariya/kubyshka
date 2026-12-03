@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Лисичка">
+  <circle cx="64" cy="64" r="64" fill="#173C30"/>
+  <path d="M30 52 L26 20 L54 36 Z" fill="#B99A59"/>
+  <path d="M98 52 L102 20 L74 36 Z" fill="#B99A59"/>
+  <path d="M32 46 L30 28 L46 38 Z" fill="#173C30"/>
+  <path d="M96 46 L98 28 L82 38 Z" fill="#173C30"/>
+  <ellipse cx="64" cy="68" rx="38" ry="34" fill="#B99A59"/>
+  <path d="M64 96 Q44 92 36 74 Q52 82 64 82 Q76 82 92 74 Q84 92 64 96 Z" fill="#E8E0D0"/>
+  <ellipse cx="64" cy="78" rx="7" ry="5" fill="#0F2A21"/>
+  <circle cx="49" cy="62" r="5.5" fill="#0F2A21"/>
+  <circle cx="79" cy="62" r="5.5" fill="#0F2A21"/>
+  <circle cx="51" cy="60" r="2" fill="#E8E0D0"/>
+  <circle cx="81" cy="60" r="2" fill="#E8E0D0"/>
+</svg>
