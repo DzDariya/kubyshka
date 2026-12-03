@@ -95,9 +95,23 @@ test('не-админ не может создавать категории (с�
 });
 
 test('админ создаёт категорию, справочник работает', async () => {
-  const r = await req('POST', '/api/categories', { name: 'Продукты' }, admin);
+  const r = await req('POST', '/api/categories', { name: 'Тестовый справочник' }, admin);
   assert.equal(r.status, 201);
-  assert.equal(r.body.name, 'Продукты');
+  assert.equal(r.body.name, 'Тестовый справочник');
+  // дубликат названия не принимается (в базе уже есть стартовый каталог)
+  const dup = await req('POST', '/api/categories', { name: 'Продукты' }, admin);
+  assert.equal(dup.status, 400);
+});
+
+test('стартовый каталог: категории и источники созданы при инициализации', async () => {
+  const cats = await req('GET', '/api/categories', null, null);
+  assert.ok(cats.body.some((c) => c.name === 'Продукты' && c.icon === 'groceries'),
+    'категория «Продукты» есть сразу после первого запуска');
+  assert.ok(cats.body.length >= 10, 'стартовый набор категорий заполнен');
+  assert.ok(cats.body.every((c) => c.enabled && !c.archived), 'стартовые категории активны');
+  const boot = await req('GET', '/api/bootstrap', null, null);
+  const sources = (boot.body.sources || []);
+  assert.ok(sources.some((s) => s.name === 'Зарплата'), 'источники доходов тоже заведены');
 });
 
 test('сценарий А через API: доход с распределением', async () => {

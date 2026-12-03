@@ -2,7 +2,7 @@
 /** Точка входа: миграции, первичная инициализация, запуск HTTP-сервера. */
 const config = require('./config');
 const { migrate } = require('./db/migrate');
-const { initIfNeeded } = require('./domain/setup');
+const { initIfNeeded, seedMissingCatalogs } = require('./domain/setup');
 const { ensurePins } = require('./domain/auth');
 const { createApp } = require('./server');
 
@@ -11,6 +11,10 @@ try {
   if (applied.length > 0) console.log(`[миграции] применены: ${applied.join(', ')}`);
   const init = initIfNeeded();
   if (init.initialized) console.log('[инициализация] создано семейное пространство (Дарья, Александр, Саша).');
+  const seeded = seedMissingCatalogs();
+  if (seeded.families > 0) {
+    console.log(`[каталог] добавлены стартовые категории (${seeded.added_categories}) и источники доходов (${seeded.added_sources}).`);
+  }
   const pinned = ensurePins();
   if (pinned > 0) console.log(`[авторизация] задан стартовый PIN для ${pinned} участник(а) — смените его в профиле.`);
 

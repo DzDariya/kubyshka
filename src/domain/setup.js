@@ -7,9 +7,10 @@
  *  - кошельки: кубышка (наличные, карта) + личные кошельки участников;
  *  - цели из ТЗ (п.9): обучение Саши с указанной суммой и сроком,
  *    резерв на здоровье и подушка — без выдуманных сумм и сроков;
- *  - обязательства из ТЗ (п.7) — редактируемые и удаляемые примеры.
- * Категории, источники доходов и бюджетные ориентиры НЕ предзаполняются:
- * пользователь добавляет их сам (в настройках есть кнопка «заполнить примерами»).
+ *  - обязательства из ТЗ (п.7) — редактируемые и удаляемые примеры;
+ *  - стартовые категории расходов и источники доходов (иначе формы операций
+ *    пусты, а аналитика по категориям не формируется). Список расширяется
+ *    кнопкой «заполнить примерами из ТЗ» в настройках.
  */
 const { getDb, withTransaction } = require('../db');
 const { badRequest, notFound, requireString, forbidden } = require('./errors');
@@ -21,6 +22,29 @@ const DEFAULT_SETTINGS = {
   // при каком % исполнения бюджета предупреждать о приближении/прогнозе перерасхода (ТЗ п.19)
   budget_warn_percent: '80',
 };
+
+/** Стартовые источники доходов (ТЗ п.5) */
+const DEFAULT_SOURCES = ['Зарплата', 'Подработка', 'Фриланс', 'Разовый заработок', 'Подарок', 'Другое'];
+
+/**
+ * Стартовые категории расходов (ТЗ п.6): название + значок из галереи иконок + цвет.
+ * Это ядро списка; кнопка «заполнить примерами из ТЗ» добавляет оставшиеся примеры.
+ */
+const DEFAULT_CATEGORIES = [
+  { name: 'Продукты', icon: 'groceries', color: '#B99A59' },
+  { name: 'Жильё и коммунальные услуги', icon: 'home', color: '#173C30' },
+  { name: 'Интернет', icon: 'internet', color: '#2E6B54' },
+  { name: 'Мобильная связь', icon: 'phone', color: '#4F7A63' },
+  { name: 'Транспорт', icon: 'transport', color: '#8A6D3B' },
+  { name: 'Дети и образование', icon: 'education', color: '#C08A4A' },
+  { name: 'Здоровье', icon: 'health', color: '#5B7F6E' },
+  { name: 'Кафе и рестораны', icon: 'restaurant', color: '#A6743F' },
+  { name: 'Одежда и обувь', icon: 'clothing', color: '#6E6350' },
+  { name: 'Подписки', icon: 'subscriptions', color: '#3E5C4E' },
+  { name: 'Расходы на животных', icon: 'pets', color: '#7A6A55' },
+  { name: 'Кредиты', icon: 'credit', color: '#7C4A3A' },
+  { name: 'Прочее', icon: 'other', color: '#55524B' },
+];
 
 function getFamily(familyId = 1) {
   const row = getDb().prepare('SELECT * FROM families WHERE id = ?').get(familyId);
@@ -183,6 +207,11 @@ function initIfNeeded() {
     for (const [k, v] of Object.entries(DEFAULT_SETTINGS)) {
       db.prepare('INSERT INTO settings (family_id, key, value) VALUES (?, ?, ?)').run(famId, k, v);
     }
+
+    // стартовый каталог: категории расходов и источники доходов,
+    // чтобы формы операций и аналитика работали сразу после первого запуска
+    seedDefaultCatalog(db, famId, { full: false });
+
     return { initialized: true, family_id: famId };
   });
 }
@@ -192,30 +221,66 @@ function initIfNeeded() {
  * Идемпотентно: уже существующие названия не дублируются.
  */
 function fillExamples(familyId) {
-  return withTransaction(() => {
-    const db = getDb();
-    const sources = ['Зарплата', 'Подработка', 'Фриланс', 'Разовый заработок', 'Подарок', 'Другое'];
-    const categories = [
-      'Жильё и коммунальные услуги', 'Интернет', 'Мобильная связь', 'Продукты',
-      'Расходы на животных', 'Подписки', 'Кредиты',
-    ];
-    let addedSources = 0;
-    let addedCategories = 0;
+  return withTransaction(() => seedDefaultCatalog(getDb(), familyId, { full: true }));
+}
+
+/**
+ * Заполнение каталога (источники + категории) с учётом уже существующих записей.
+ * @param full=true — добавить весь список примеров; false — только стартовый набор,
+ *                    и только там, где соответствующего справочника нет вовсе.
+ */
+function seedDefaultCatalog(db, familyId, { full = true } = {}) {
+  let addedSources = 0;
+  let addedCategories = 0;
+
+  const hasSources = db.prepare('SELECT COUNT(*) AS c FROM income_sources WHERE family_id = ?').get(familyId).c > 0;
+  const hasCategories = db.prepare('SELECT COUNT(*) AS c FROM categories WHERE family_id = ?').get(familyId).c > 0;
+  const needSources = full || !hasSources;
+  const needCategories = full || !hasCategories;
+
+  if (needSources) {
     const existsSource = db.prepare('SELECT COUNT(*) AS c FROM income_sources WHERE family_id = ? AND LOWER(name) = LOWER(?)');
-    for (const s of sources) {
+    for (const s of DEFAULT_SOURCES) {
       if (existsSource.get(familyId, s).c === 0) {
         db.prepare('INSERT INTO income_sources (family_id, name) VALUES (?, ?)').run(familyId, s);
         addedSources += 1;
       }
     }
+  }
+  if (needCategories) {
     const existsCat = db.prepare('SELECT COUNT(*) AS c FROM categories WHERE family_id = ? AND LOWER(name) = LOWER(?)');
-    for (const c of categories) {
-      if (existsCat.get(familyId, c).c === 0) {
-        db.prepare('INSERT INTO categories (family_id, name) VALUES (?, ?)').run(familyId, c);
+    for (const c of DEFAULT_CATEGORIES) {
+      if (existsCat.get(familyId, c.name).c === 0) {
+        db.prepare('INSERT INTO categories (family_id, name, icon, color, enabled) VALUES (?, ?, ?, ?, 1)')
+          .run(familyId, c.name, c.icon, c.color);
         addedCategories += 1;
       }
     }
-    return { added_sources: addedSources, added_categories: addedCategories };
+  }
+  return { added_sources: addedSources, added_categories: addedCategories };
+}
+
+/**
+ * Дозаполнить семьи, у которых справочник пуст (например, база была создана
+ * до появления стартового каталога). Вызывается сервером при каждом старте,
+ * идемпотентно: семьи с заполненными справочниками не трогаются.
+ */
+function seedMissingCatalogs() {
+  const db = getDb();
+  return withTransaction(() => {
+    let families = 0;
+    let added_sources = 0;
+    let added_categories = 0;
+    const ids = db.prepare('SELECT id FROM families').all().map((r) => r.id);
+    for (const fid of ids) {
+      const r = seedDefaultCatalog(db, fid, { full: false });
+      if (r.added_sources || r.added_categories) {
+        families += 1;
+        added_sources += r.added_sources;
+        added_categories += r.added_categories;
+      }
+    }
+    return { families, added_sources, added_categories };
   });
 }
 
@@ -235,4 +300,5 @@ function requireAdmin(familyId, actorId) {
 module.exports = {
   getFamily, getPrimaryFamily, listMembers, addMember, updateMember,
   getSettings, updateSettings, initIfNeeded, fillExamples, requireAdmin, DEFAULT_SETTINGS,
+  seedMissingCatalogs, DEFAULT_CATEGORIES, DEFAULT_SOURCES,
 };

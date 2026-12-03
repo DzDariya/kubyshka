@@ -19,9 +19,15 @@
 | `families` | семейное пространство (модель допускает несколько семей) | `name` |
 | `members` | участники | `name`, `role` (admin/member), `archived`, `display_name`, `avatar_kind` (initials/upload/multi), `avatar_file`, `multi_avatar`, `accent_color`, `pin_hash`/`pin_salt` (scrypt), `hide_balance` (0/1, персональная маска сумм), `telegram_id`/`telegram_linked_at` (дополнительная идентификация, не устройство) |
 | `wallets` | кошельки: `owner_type='family'` — кубышка, `'member'` — личный | `kind` (kubyshka/personal), `storage_type` (cash/card/other), `archived` |
-| `income_sources` | источники доходов (справочник, не предзаполнен) | `name` UNIQUE, `icon` (ключ галереи), `color` |
-| `categories` | категории расходов (справочник, не предзаполнен) | `name` UNIQUE, `icon`, `color`, `enabled` |
+| `income_sources` | источники доходов (справочник) | `name` UNIQUE, `icon` (ключ галереи), `color` |
+| `categories` | категории расходов (справочник) | `name` UNIQUE, `icon`, `color`, `enabled` |
 | `settings` | настройки семьи key/value (`horizon_days`, `free_balance_threshold_kopecks` — порог свободного остатка, `budget_warn_percent` — порог бюджета, %) | PK (family_id, key) |
+
+Стартовый каталог справочников (`src/domain/setup.js`): при первичной
+инициализации создаются 13 категорий расходов и 6 источников доходов.
+Для базы, где семья уже есть, а справочники пусты, при старте сервера
+вызывается `seedMissingCatalogs()` — он дозаполняет только пустые
+справочники и не дублирует существующие названия.
 
 ### Авторизация (миграция 003)
 
