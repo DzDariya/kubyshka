@@ -32,6 +32,7 @@ const analytics = require('../domain/analytics');
 const expected = require('../domain/expected');
 const { ICON_KEYS } = require('../domain/icons');
 const auth = require('../domain/auth');
+const backups = require('../domain/backups');
 
 const router = express.Router();
 
@@ -718,6 +719,33 @@ router.patch('/settings', (req, res) => {
 router.post('/setup/fill-examples', (req, res) => {
   requireAdminActor(req);
   res.json(setup.fillExamples(familyId()));
+});
+
+/* ---------- резервные копии (ТЗ п.16) — только администратор ---------- */
+
+router.get('/backup', (req, res) => {
+  requireAdminActor(req);
+  res.json({ backups: backups.listBackups(), keep: backups.KEEP });
+});
+
+router.post('/backup', (req, res) => {
+  requireAdminActor(req);
+  const created = backups.createBackup();
+  backups.pruneBackups();
+  res.status(201).json({ backup: created, backups: backups.listBackups(), keep: backups.KEEP });
+});
+
+router.get('/backup/download', (req, res) => {
+  requireAdminActor(req);
+  const name = String(req.query.name || '');
+  let file;
+  try {
+    file = backups.backupPath(name);
+  } catch (err) {
+    return res.status(400).json({ error: err.message });
+  }
+  res.setHeader('Cache-Control', 'no-store');
+  res.download(file, name);
 });
 
 module.exports = router;

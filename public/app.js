@@ -210,6 +210,37 @@ function fail(err) {
   console.error(err);
 }
 
+/** Формат размера файла для списка копий */
+function fmtSize(bytes) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return `${n} Б`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} КБ`;
+  return `${(n / (1024 * 1024)).toFixed(2)} МБ`;
+}
+
+/** Скачать файл резервной копии (запрос с токеном сессии → blob → сохранение) */
+async function saveBackupFile(name) {
+  const headers = {};
+  const token = authToken();
+  if (token) headers['Authorization'] = `Bearer ${token}`;
+  if (state.actor) headers['X-Actor-Id'] = String(state.actor);
+  const res = await fetch(`/api/backup/download?name=${encodeURIComponent(name)}`, { headers });
+  if (!res.ok) {
+    let data = {};
+    try { data = await res.json(); } catch { /* не JSON */ }
+    throw new Error(data.error || `Не удалось скачать копию (${res.status})`);
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
 /* ===================== навигация ===================== */
 
 const NAV = [
@@ -2176,6 +2207,15 @@ PAGES.settings = async function (app) {
     })
   );
 
+  // список резервных копий (только администратору)
+  const bkData = isAdmin ? await api('/api/backup').catch(() => null) : null;
+  const bkRows = ((bkData && bkData.backups) || []).map((b) => `
+    <tr>
+      <td>${h(new Date(b.created_at).toLocaleString('ru-RU'))}</td>
+      <td class="num">${fmtSize(b.size_bytes)}</td>
+      <td><button class="btn btn-sm" data-act="bk-dl" data-name="${h(b.name)}">Скачать</button></td>
+    </tr>`).join('');
+
   app.innerHTML = `
     <h1>Настройки семьи и справочников</h1>
 
@@ -2206,9 +2246,19 @@ PAGES.settings = async function (app) {
       <div class="card">
         <h2 style="margin-top:0">Резервное копирование</h2>
         <p class="form-hint">База данных — файл <code>data/${boot.demo_mode ? 'demo' : 'treker'}.db</code>.
-        Копия создаётся командой:</p>
-        <p><code>npm run backup</code></p>
-        <p class="form-hint">Файлы копий — в папке <code>data/backups/</code>. Для переноса достаточно скопировать файл .db при остановленном сервере.</p>
+        Автоматическая копия создаётся раз в сутки, хранится ${bkData ? bkData.keep : 14} последних.
+        Ручной запуск: <code>npm run backup</code>.</p>
+        ${isAdmin ? `
+          <div class="form-actions">
+            <button class="btn btn-primary" data-act="bk-now">Создать копию сейчас</button>
+            <button class="btn" data-act="bk-get">Скачать резервную копию</button>
+          </div>
+          ${bkRows ? `<table class="mt"><thead><tr><th>Копия</th><th class="num">Размер</th><th></th></tr></thead>
+            <tbody>${bkRows}</tbody></table>` : '<p class="muted">Копий пока нет — нажмите «Создать копию сейчас».</p>'}
+          <p class="form-hint">Копия — полная база на момент создания: при переезде на другой хостинг
+          достаточно положить скачанный файл вместо <code>.db</code>.</p>`
+        : '<p class="muted">Скачивание копий доступно только администратору.</p>'}
+        <div class="form-error" id="bk-error"></div>
       </div>
     </div>
 
@@ -2414,6 +2464,18 @@ PAGES.settings = async function (app) {
         state.boot = null;
         await loadBoot();
         await rerender(PAGES.settings);
+      } else if (act === 'bk-now') {
+        const res = await api('/api/backup', { method: 'POST' });
+        toast(`Копия создана: ${res.backup.name}`);
+        await rerender(PAGES.settings);
+      } else if (act === 'bk-get') {
+        const res = await api('/api/backup', { method: 'POST' });
+        await saveBackupFile(res.backup.name);
+        toast(`Копия сохранена: ${res.backup.name}`);
+        await rerender(PAGES.settings);
+      } else if (act === 'bk-dl') {
+        await saveBackupFile(btn.dataset.name);
+        toast('Файл копии сохранён');
       } else if (act === 'edit-cat') {
         const c = boot.categories.find((x) => x.id === id);
         const f = $('#cat-form');

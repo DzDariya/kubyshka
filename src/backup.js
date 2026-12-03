@@ -1,26 +1,19 @@
 'use strict';
 /**
- * Резервное копирование базы данных (ТЗ п.16).
+ * Резервное копирование базы данных вручную (ТЗ п.16).
  * Использует VACUUM INTO — корректную копию даже при работающем сервере (WAL).
- * Результат: data/backups/treker-ГГГГММДД-ЧЧММСС.db
+ * Запуск: npm run backup
+ * Результат: <BACKUP_DIR|data/backups>/<имя базы>-ГГГГММДД-ЧЧММСС.db
+ * Старые копии подрезаются до backups.KEEP (хранится 14 последних).
  */
-const fs = require('node:fs');
 const path = require('node:path');
-const { getDb } = require('./db/index');
-const config = require('./config');
-
-const outDir = path.join(config.dataDir, 'backups');
-fs.mkdirSync(outDir, { recursive: true });
-
-const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
-const outName = `${path.basename(config.dbPath, '.db')}-${stamp}.db`;
-const outPath = path.join(outDir, outName);
+const backups = require('./domain/backups');
 
 try {
-  const db = getDb();
-  db.exec(`VACUUM INTO '${outPath.replace(/'/g, "''")}'`);
-  const size = fs.statSync(outPath).size;
-  console.log(`Резервная копия создана: ${outPath} (${size} байт)`);
+  const b = backups.createBackup();
+  const removed = backups.pruneBackups();
+  console.log(`Резервная копия создана: ${path.join(backups.backupDir(), b.name)} (${b.size_bytes} байт)`);
+  if (removed > 0) console.log(`Удалено старых копий: ${removed} (хранится ${backups.KEEP} последних).`);
 } catch (err) {
   console.error('Ошибка создания резервной копии:', err.message);
   process.exit(1);

@@ -89,6 +89,8 @@
 | GET | `/api/mult-avatars` | галерея мульт-аватаров |
 | GET/PATCH | `/api/family`, `/api/settings` | семья и настройки (`horizon_days`, `free_balance_threshold_kopecks`, `budget_warn_percent`) — admin |
 | POST | `/api/setup/fill-examples` | «Заполнить примерами из ТЗ» — admin |
+| GET/POST | `/api/backup` | список резервных копий (`backups`, `keep`) и создание новой — admin |
+| GET | `/api/backup/download?name=…` | скачать копию файлом (имя валидируется внутри `data/backups/`) — admin |
 
 ## Денежные поля
 
