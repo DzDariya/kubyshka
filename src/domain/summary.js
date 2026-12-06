@@ -242,6 +242,18 @@ function getSummary(familyId, { viewer = null } = {}) {
       threshold_kopecks: threshold,
     });
   }
+  if (freeBalance < 0) {
+    // План (или обязательства сверх плана) не покрывается деньгами — показываем всегда,
+    // даже если порог не задан: это ориентир, а не запрет.
+    const notCovered = planMonthly > 0 ? 'План на месяц не покрывается остатком'
+      : 'Обязательства не покрываются остатком';
+    warnings.push({
+      type: 'plan_not_covered',
+      title: notCovered,
+      text: `Всего ${formatRub(totalMoney)} − резервы ${formatRub(reserved)} − ближайшие обязательства ${formatRub(obligationsDue)} − план на месяц ${formatRub(planMonthly)} = ${formatRub(freeBalance)}. Деньгам не хватает ${formatRub(-freeBalance)} — пересмотрите пункты плана, сдвиньте часть трат или пополните кубышку. Это не запрет действий, просто ориентир.`,
+      deficit_kopecks: -freeBalance,
+    });
+  }
 
   return {
     today,

@@ -1853,6 +1853,16 @@ PAGES.goals = async function (app) {
 
 /* ===================== План на месяц (прогноз повторяющихся трат) ===================== */
 
+/** Шаблоны быстрого добавления плана (п.3 доработок): подставляют название,
+    повтор и категорию — остаётся ввести сумму. */
+const PLAN_TEMPLATES = [
+  { key: 'milk', label: 'Молоко', name: 'Молоко', unit: 'day', n: 1, cat: 'Продукты' },
+  { key: 'transport', label: 'Проезд', name: 'Проезд', unit: 'day', n: 1, cat: 'Транспорт' },
+  { key: 'smoke', label: 'Сигареты', name: 'Сигареты', unit: 'day', n: 2, cat: null },
+  { key: 'phone', label: 'Связь', name: 'Мобильная связь', unit: 'month', n: 1, cat: 'Мобильная связь' },
+  { key: 'internet', label: 'Интернет', name: 'Интернет', unit: 'month', n: 1, cat: 'Интернет' },
+];
+
 PAGES.plan = async function (app) {
   const isAdmin = currentActor()?.role === 'admin';
   const thisMonth = todayISO().slice(0, 7);
@@ -1886,6 +1896,16 @@ PAGES.plan = async function (app) {
   const kub = summary.totals.kubyshka_kopecks;
   const editing = state.planEditId ? pl.items.find((i) => i.id === state.planEditId) : null;
 
+  // факт за месяц по категории пункта: число + полоска (план/факт)
+  const factCell = (i) => {
+    if (!i.enabled || i.spent_month_kopecks === null || i.spent_month_kopecks === undefined) {
+      return '<span class="muted">—</span>';
+    }
+    const pct = i.monthly_kopecks > 0
+      ? Math.min(100, Math.round(i.spent_month_kopecks * 100 / i.monthly_kopecks)) : 0;
+    return `${fmt(i.spent_month_kopecks)}<div class="progress" style="height:5px;margin-top:3px"><div style="width:${pct}%"></div></div>`;
+  };
+
   const rows = pl.items.map((i) => `
     <tr class="${i.enabled ? '' : 'muted'}">
       <td>${h(i.name)}</td>
@@ -1893,6 +1913,7 @@ PAGES.plan = async function (app) {
       <td>${i.period_label}</td>
       <td class="num">${fmt(i.amount_kopecks)}</td>
       <td class="num">${i.enabled ? fmt(i.monthly_kopecks) : '<span class="muted">выключен</span>'}</td>
+      <td class="num">${factCell(i)}</td>
       <td class="actions-cell">${isAdmin ? `
         <button class="btn btn-sm" data-act="edit-plan" data-id="${i.id}">Изменить</button>
         <button class="btn btn-sm" data-act="toggle-plan" data-id="${i.id}" data-enabled="${i.enabled ? 0 : 1}">${i.enabled ? 'Выключить' : 'Включить'}</button>
@@ -1900,6 +1921,22 @@ PAGES.plan = async function (app) {
     </tr>`).join('');
 
   const enabledCount = pl.items.filter((i) => i.enabled).length;
+
+  // карточка «план и факт за месяц» (по категориям пунктов плана)
+  const fact = pl.fact || { plan_kopecks: 0, spent_kopecks: 0, tracked_items: 0, month: thisMonth };
+  const factPct = fact.plan_kopecks > 0
+    ? Math.min(100, Math.round(fact.spent_kopecks * 100 / fact.plan_kopecks)) : 0;
+  const factOver = fact.spent_kopecks > fact.plan_kopecks;
+  const dayOfMonth = Number(todayISO().slice(8, 10));
+  const factCard = fact.tracked_items > 0 ? `
+    <div class="card mb">
+      <div class="stat-label">План и факт за месяц · ${h(fact.month || thisMonth).replace('-', '.')}</div>
+      <div class="stat-value small">${fmt(fact.spent_kopecks)} <span class="muted">из ${fmt(fact.plan_kopecks)} по плану</span></div>
+      <div class="progress"><div style="width:${factPct}%"></div></div>
+      <div class="stat-sub">прошло ${dayOfMonth} дн. из 30 · ${fact.tracked_items} ${plural(fact.tracked_items, 'пункт', 'пункта', 'пунктов')} с категориями
+        ${factOver ? ` · <b style="color:var(--danger)">превышение ${fmt(fact.spent_kopecks - fact.plan_kopecks)}</b>`
+          : ` · в пределах плана, осталось ${fmt(fact.plan_kopecks - fact.spent_kopecks)}`}</div>
+    </div>` : '';
 
   app.innerHTML = `
     <h1>План на месяц</h1>
@@ -1932,18 +1969,22 @@ PAGES.plan = async function (app) {
       </div>
     </div>
 
+    ${factCard}
+
     <div class="card">
       <h2 style="margin-top:0">Регулярные траты</h2>
       ${rows ? `<table>
-        <thead><tr><th>Название</th><th>Категория</th><th>Периодичность</th><th class="num">Сумма за период</th><th class="num">В месяц</th><th></th></tr></thead>
+        <thead><tr><th>Название</th><th>Категория</th><th>Периодичность</th><th class="num">Сумма за период</th><th class="num">В месяц</th><th class="num">Факт за месяц</th><th></th></tr></thead>
         <tbody>${rows}</tbody>
         <tfoot><tr>
           <th colspan="4">Итого в месяц — ${enabledCount} ${plural(enabledCount, 'пункт', 'пункта', 'пунктов')} включено</th>
-          <th class="num">${fmt(pl.total_monthly_kopecks)}</th><th></th>
+          <th class="num">${fmt(pl.total_monthly_kopecks)}</th>
+          <th class="num">${fact.tracked_items ? fmt(fact.spent_kopecks) : '<span class="muted">—</span>'}</th><th></th>
         </tr></tfoot></table>`
         : emptyBox('План пока не задан. Добавьте первую регулярную трату — например, «Молоко» 140 ₽ каждый день — и сразу увидите, сколько нужно на месяц.')}
 
       ${isAdmin ? `
+      <p class="form-hint mt">Быстро добавить: ${PLAN_TEMPLATES.map((t) => `<button class="btn btn-sm" type="button" data-tpl="${t.key}">${t.label}</button>`).join(' ')}</p>
       <form id="plan-form" class="form-grid mt">
         <div class="field"><label>Название *</label><input name="name" maxlength="120" placeholder="Молоко" required value="${editing ? h(editing.name) : ''}"></div>
         <div class="field"><label>Категория</label>${categorySelect('category_id', boot.categories, editing ? editing.category_id : null, { allowNone: true, activeOnly: true })}</div>
@@ -2010,9 +2051,29 @@ PAGES.plan = async function (app) {
   });
 
   app.addEventListener('click', async (e) => {
-    const btn = e.target.closest('button[data-act]');
+    const btn = e.target.closest('button[data-act], button[data-tpl]');
     if (!btn) return;
     try {
+      if (btn.dataset.tpl) {
+        // шаблон: подставляем название, повтор и категорию — остаётся сумма
+        const tpl = PLAN_TEMPLATES.find((x) => x.key === btn.dataset.tpl);
+        if (!tpl) return;
+        if (state.planEditId) { state.planEditId = null; await rerender(PAGES.plan); }
+        const f = $('#plan-form');
+        if (!f) return;
+        f.name.value = tpl.name;
+        f.period_unit.value = tpl.unit;
+        f.period_n.value = String(tpl.n);
+        if (tpl.cat) {
+          const opt = [...f.category_id.options].find((o) => o.text.includes(tpl.cat));
+          if (opt) f.category_id.value = opt.value;
+        }
+        f.amount.value = '';
+        f.amount.dispatchEvent(new Event('input', { bubbles: true }));
+        f.amount.focus();
+        toast(`Шаблон «${tpl.label}» подставлен — введите сумму`);
+        return;
+      }
       if (btn.dataset.act === 'edit-plan') {
         state.planEditId = Number(btn.dataset.id);
         await rerender(PAGES.plan);

@@ -16,6 +16,7 @@
 const { getDb, withTransaction } = require('../db');
 const { badRequest, notFound, requireKopecks, requireString } = require('./errors');
 const { listObligations } = require('./obligations');
+const { todayISO, monthRange } = require('../dateutil');
 
 const UNITS = ['day', 'week', 'month'];
 const MONTH_DAYS = 30;
@@ -123,6 +124,27 @@ function getPlan(familyId) {
   const items = listPlanItems(familyId);
   const total = items.filter((i) => i.enabled).reduce((s, i) => s + i.monthly_kopecks, 0);
 
+  // Факт за текущий месяц по категориям пунктов плана (и семейные, и личные
+  // расходы — план касается всех денег). Две позиции с одной категорией
+  // в итог не задваиваются: факт складывается по уникальным категориям.
+  const month = todayISO().slice(0, 7);
+  const mr = monthRange(month);
+  const factByCat = new Map(getDb().prepare(`
+    SELECT category_id, COALESCE(SUM(amount_kopecks), 0) AS s FROM expenses
+    WHERE family_id = ? AND category_id IS NOT NULL AND spent_at BETWEEN ? AND ?
+    GROUP BY category_id`).all(familyId, mr.from, mr.to).map((r) => [r.category_id, r.s]));
+  for (const i of items) {
+    i.spent_month_kopecks = i.category_id ? (factByCat.get(i.category_id) || 0) : null;
+  }
+  const tracked = items.filter((i) => i.enabled && i.category_id);
+  const trackedCats = [...new Set(tracked.map((i) => i.category_id))];
+  const fact = {
+    month,
+    plan_kopecks: tracked.reduce((s, i) => s + i.monthly_kopecks, 0),
+    spent_kopecks: trackedCats.reduce((s, id) => s + (factByCat.get(id) || 0), 0),
+    tracked_items: tracked.length,
+  };
+
   let obligations = 0;
   for (const ob of listObligations(familyId)) {
     if (!ob.planned_amount_kopecks) continue;
@@ -135,6 +157,7 @@ function getPlan(familyId) {
 
   return {
     items,
+    fact,
     total_monthly_kopecks: total,
     obligations_monthly_kopecks: obligations,
     need_monthly_kopecks: total + obligations,

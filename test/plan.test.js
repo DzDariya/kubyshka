@@ -195,6 +195,64 @@ test('свободный остаток на главной уменьшаетс
   plan.deletePlanItem(fid, id);
 });
 
+test('факт за месяц по категориям плана и предупреждение о непокрытии', () => {
+  const db = require('../src/db').getDb();
+  const { createIncome } = require('../src/domain/incomes');
+  const { createExpense } = require('../src/domain/expenses');
+  const { todayISO } = require('../src/dateutil');
+  const summary = require('../src/domain/summary');
+  const cat = references.listCategories(fid).find((c) => c.name === 'Продукты');
+  const w = db.prepare("SELECT id FROM wallets WHERE family_id = ? AND kind = 'kubyshka' AND storage_type = 'card'").get(fid);
+
+  // деньги в кубышке, чтобы семейный расход прошёл проверку остатка
+  createIncome(fid, {
+    member_id: admin, received_at: todayISO(), amount_kopecks: 1000000,
+    storage_type: 'card', kept_kopecks: 0, family_kopecks: 1000000,
+  });
+
+  const created = plan.createPlanItem(fid, {
+    name: 'Молоко (факт)', amount_kopecks: 14000, period_unit: 'day', period_n: 1, category_id: cat.id,
+  });
+  const id = created.items.find((i) => i.name === 'Молоко (факт)').id;
+  let p = plan.getPlan(fid);
+  assert.equal(p.items.find((i) => i.id === id).spent_month_kopecks, 0, 'расходов ещё нет');
+  assert.equal(p.fact.tracked_items, 1);
+
+  createExpense(fid, {
+    scope: 'family', member_id: admin, wallet_id: w.id, category_id: cat.id,
+    amount_kopecks: 5000, spent_at: todayISO(),
+  });
+
+  // вторая позиция в той же категории — факт не задваивается
+  const second = plan.createPlanItem(fid, {
+    name: 'Хлеб', amount_kopecks: 3000, period_unit: 'day', period_n: 1, category_id: cat.id,
+  });
+  const secondId = second.items.find((i) => i.name === 'Хлеб').id;
+  p = plan.getPlan(fid);
+  assert.equal(p.items.find((i) => i.id === id).spent_month_kopecks, 5000, 'факт по категории пункта');
+  assert.equal(p.fact.spent_kopecks, 5000, 'факт по уникальной категории один раз');
+  assert.equal(p.fact.plan_kopecks, 420000 + 90000, 'в план-факта только пункты с категориями');
+  assert.equal(p.fact.tracked_items, 2);
+
+  // выключенный пункт в «план» не входит
+  plan.setPlanItemEnabled(fid, id, false);
+  assert.equal(plan.getPlan(fid).fact.plan_kopecks, 90000);
+  plan.setPlanItemEnabled(fid, id, true);
+
+  // непокрытие: огромный план → свободный остаток меньше нуля → предупреждение на главной
+  const huge = plan.createPlanItem(fid, {
+    name: 'Непокрытие', amount_kopecks: 100000000, period_unit: 'day', period_n: 1,
+  });
+  const s = summary.getSummary(fid);
+  assert.ok(s.free_balance.free_kopecks < 0, 'остаток в минусе');
+  assert.ok(s.warnings.some((w2) => w2.type === 'plan_not_covered'), 'предупреждение показано');
+
+  // чистим за собой
+  plan.deletePlanItem(fid, huge.items.find((i) => i.name === 'Непокрытие').id);
+  plan.deletePlanItem(fid, id);
+  plan.deletePlanItem(fid, secondId);
+});
+
 /* ============ HTTP API ============ */
 
 test('GET /api/plan доступен всем, изменения — только админу', async () => {
