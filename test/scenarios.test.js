@@ -431,6 +431,36 @@ test('личные расходы не попадают в семейную ан
 });
 
 /* ============ Напоминания ============ */
+test('фильтр по датам: границы «с» и «по» включительно (аудит визуального косяка)', () => {
+  const w = ctx.findWallet('member', 'cash', ctx.sas.id);
+  income(ctx.sas.id, 100000, 'cash', { kept: 100000, family: 0 });
+  const day1 = '2020-01-15';
+  expenses.createExpense(ctx.fid, {
+    scope: 'personal', member_id: ctx.sas.id, wallet_id: w.id,
+    amount_kopecks: 111, spent_at: day1,
+  });
+  expenses.createExpense(ctx.fid, {
+    scope: 'personal', member_id: ctx.sas.id, wallet_id: w.id,
+    amount_kopecks: 222, spent_at: ctx.today,
+  });
+
+  // «с 15.01 по 15.01» — ровно один день
+  const oneDay = expenses.listExpenses(ctx.fid, { from: day1, to: day1 });
+  assert.ok(oneDay.some((e) => e.amount_kopecks === 111), 'расход 15.01 попадает в границы дня «с» и «по»');
+  assert.ok(!oneDay.some((e) => e.amount_kopecks === 222), 'сегодняшний расход в старый день не попадает');
+
+  // граница «по» включительно
+  const onlyToday = expenses.listExpenses(ctx.fid, { from: ctx.today, to: ctx.today });
+  assert.ok(onlyToday.some((e) => e.amount_kopecks === 222), 'расход за сегодня виден при «с = по = сегодня»');
+  assert.ok(!onlyToday.some((e) => e.amount_kopecks === 111), 'старый расход в сегодняшний день не попадает');
+
+  // сквозной диапазон включает обе границы
+  const range = expenses.listExpenses(ctx.fid, { from: day1, to: ctx.today });
+  assert.ok(range.some((e) => e.amount_kopecks === 111) && range.some((e) => e.amount_kopecks === 222),
+    'диапазон включает обе даты-границы');
+});
+
+/* ============ Напоминания ============ */
 test('напоминания создаются из обязательств и гаснут при оплате', () => {
   // напоминание за2 дня до «Квартиры»
   const obs = obligations.listObligations(ctx.fid);

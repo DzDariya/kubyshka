@@ -137,24 +137,32 @@ function sumsHidden() {
 }
 
 function fmt(k) {
-  if (sumsHidden()) return '••• •••,•• ₽';
+  if (sumsHidden()) return '•••\u00A0•••,••\u00A0₽';
   if (k === null || k === undefined || !Number.isFinite(Number(k))) return '—';
   const n = Math.trunc(Number(k));
   const neg = n < 0;
   const abs = Math.abs(n);
-  const int = Math.floor(abs / 100).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+  // разделитель разрядов — неразрывный пробел, чтобы «3 700 ₽» не переносилось строкой
+  const int = Math.floor(abs / 100).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '\u00A0');
   const frac = String(abs % 100).padStart(2, '0');
-  return `${neg ? '−' : ''}${int},${frac} ₽`;
+  return `${neg ? '−' : ''}${int},${frac}\u00A0₽`;
 }
 
-/** Пользовательский ввод суммы → копейки (как на сервере) */
+/**
+ * Пользовательский ввод суммы → копейки (как на сервере).
+ * Калькулятор (public/calc.js): «800 + 200», «(1000 - 200) / 2» → готовая сумма.
+ */
 function parseAmount(input) {
-  if (typeof input === 'number') input = String(input);
-  let s = String(input ?? '').trim().replace(/[\s\u00A0\u202F]/g, '').replace(',', '.');
-  if (!s) return null;
-  if (!/^\d+(\.\d{1,2})?$/.test(s)) return null;
-  const [i, f = ''] = s.split('.');
-  return Number(i) * 100 + Number((f + '00').slice(0, 2));
+  return Calc.parseAmountKopecks(input);
+}
+
+/** Русские числительные: 1 расход, 2 расхода, 5 расходов */
+function plural(n, one, few, many) {
+  const m10 = n % 10;
+  const m100 = n % 100;
+  if (m10 === 1 && m100 !== 11) return one;
+  if (m10 >= 2 && m10 <= 4 && (m100 < 10 || m100 >= 20)) return few;
+  return many;
 }
 
 function fmtDate(iso) {
@@ -618,8 +626,12 @@ PAGES.main = async function (app) {
 let incomesEditId = null;
 
 PAGES.incomes = async function (app) {
+  const incFilters = state.incomesFilters || {};
+  const incQs = new URLSearchParams();
+  if (incFilters.from) incQs.set('from', incFilters.from);
+  if (incFilters.to) incQs.set('to', incFilters.to);
   const [incomes, expected, boot] = await Promise.all([
-    api('/api/incomes'), api('/api/expected-incomes').catch(() => []), loadBoot(),
+    api(`/api/incomes?${incQs.toString()}`), api('/api/expected-incomes').catch(() => []), loadBoot(),
   ]);
   const cats = boot.categories;
   void cats;
@@ -676,6 +688,10 @@ PAGES.incomes = async function (app) {
     })
   );
 
+  // итоговая строка списка (итого за выбранный период)
+  const incTotal = incomes.reduce((s, i) => s + i.amount_kopecks, 0);
+  const incPeriodLabel = (incFilters.from || incFilters.to) ? 'Итого за выбранный период' : 'Итого в списке';
+
   app.innerHTML = `
     <h1>Доходы</h1>
 
@@ -686,7 +702,7 @@ PAGES.incomes = async function (app) {
         <div class="form-grid">
           <div class="field"><label>Получатель *</label>${memberSelect('member_id', state.actor)}</div>
           <div class="field"><label>Дата *</label><input type="date" name="received_at" value="${todayISO()}" required></div>
-          <div class="field"><label>Сумма, ₽ *</label><input name="amount" inputmode="decimal" placeholder="0,00" required></div>
+          <div class="field"><label>Сумма, ₽ *</label><input name="amount" inputmode="decimal" placeholder="0,00 · можно 79 000 - 10 000" required></div>
           <div class="field"><label>Источник</label>${sourceSelect('source_id', boot.sources)}</div>
           <div class="field"><label>Способ получения *</label>
             <select name="storage_type">
@@ -701,7 +717,10 @@ PAGES.incomes = async function (app) {
           <div class="field"><label>Оставить себе, ₽</label><input name="kept" inputmode="decimal" placeholder="0,00"></div>
           <div class="field"><label>Передать в кубышку, ₽</label><input name="family" inputmode="decimal" placeholder="0,00"></div>
         </div>
-        <p class="form-hint">Если оставить поля пустыми — доход получит статус «не распределено» и не попадёт в остатки до распределения. Сумма частей должна равняться сумме дохода.</p>
+        <p class="form-hint">Введите сумму дохода и «оставить себе» — остаток автоматически посчитается
+        в «передать в кубышку» (и наоборот: ввели «в кубышку» — «себе» посчитается само).
+        Если оба поля пустые — доход получит статус «не распределено» и не попадёт в остатки
+        до распределения. В полях сумм можно писать выражения: «800 + 200».</p>
         <div class="form-error" id="income-error"></div>
         <div class="form-actions">
           <button class="btn btn-primary" type="submit">Сохранить</button>
@@ -734,10 +753,24 @@ PAGES.incomes = async function (app) {
     </div>
 
     <div class="card">
+      <h2 style="margin-top:0">Фильтры</h2>
+      <form id="inc-filters" class="filters">
+        <div class="field"><label>С</label><input type="date" name="from" value="${incFilters.from || ''}"></div>
+        <div class="field"><label>По</label><input type="date" name="to" value="${incFilters.to || ''}"></div>
+        <button class="btn" type="submit">Применить</button>
+        <button class="btn" type="button" id="inc-filters-reset">Сбросить</button>
+      </form>
+    </div>
+
+    <div class="card">
       <h2 style="margin-top:0">Список доходов</h2>
       ${rows ? `<table>
         <thead><tr><th>Дата</th><th>Получатель</th><th class="num">Сумма</th><th>Распределение</th><th>Способ</th><th>Комментарий</th><th></th></tr></thead>
-        <tbody>${rows}</tbody></table>`
+        <tbody>${rows}</tbody>
+        <tfoot><tr>
+          <th colspan="2">${incPeriodLabel} — ${incomes.length} ${plural(incomes.length, 'доход', 'дохода', 'доходов')}</th>
+          <th class="num">${fmt(incTotal)}</th><th colspan="4"></th>
+        </tr></tfoot></table>`
         : emptyBox('Доходов пока нет. Запишите первое поступление и укажите распределение.')}
     </div>`;
 
@@ -760,6 +793,32 @@ PAGES.incomes = async function (app) {
     }
     errBox.textContent = '';
   });
+
+  // Калькулятор распределения: сумма + «оставить себе» → остаток сам уходит
+  // в кубышку (и наоборот: ввели «в кубышку» → «себе» посчитается само).
+  function autoSplit(changed) {
+    const amount = parseAmount(form.amount.value);
+    if (amount === null) return;
+    const setPart = (el, k) => { el.value = (k / 100).toString().replace('.', ','); };
+    if (changed === 'amount') {
+      if (form.kept.value.trim()) {
+        const kept = parseAmount(form.kept.value);
+        if (kept !== null && kept <= amount) setPart(form.family, amount - kept);
+      } else if (form.family.value.trim()) {
+        const fam = parseAmount(form.family.value);
+        if (fam !== null && fam <= amount) setPart(form.kept, amount - fam);
+      }
+    } else if (changed === 'kept') {
+      const kept = parseAmount(form.kept.value);
+      if (kept !== null && kept <= amount) setPart(form.family, amount - kept);
+    } else if (changed === 'family') {
+      const fam = parseAmount(form.family.value);
+      if (fam !== null && fam <= amount) setPart(form.kept, amount - fam);
+    }
+  }
+  form.amount.addEventListener('input', () => autoSplit('amount'));
+  form.kept.addEventListener('input', () => autoSplit('kept'));
+  form.family.addEventListener('input', () => autoSplit('family'));
 
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -800,6 +859,18 @@ PAGES.incomes = async function (app) {
   $('#income-reset').addEventListener('click', () => {
     incomesEditId = null;
     $('#income-form-title').textContent = 'Новый доход';
+    PAGES.incomes(app);
+  });
+
+  // фильтр списка доходов по датам (как в расходах)
+  $('#inc-filters').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    state.incomesFilters = { from: f.get('from'), to: f.get('to') };
+    PAGES.incomes(app);
+  });
+  $('#inc-filters-reset').addEventListener('click', () => {
+    state.incomesFilters = null;
     PAGES.incomes(app);
   });
 
@@ -943,6 +1014,11 @@ PAGES.expenses = async function (app) {
     })
   );
 
+  // итоговая строка списка (итого за выбранный период)
+  const expTotal = expenses.reduce((s, x) => s + x.amount_kopecks, 0);
+  const expPeriodLabel = (filters.from || filters.to || filters.member || filters.scope)
+    ? 'Итого за выбранный период' : 'Итого в списке';
+
   app.innerHTML = `
     <h1>Расходы</h1>
 
@@ -959,7 +1035,7 @@ PAGES.expenses = async function (app) {
           <div class="field"><label>Категория</label>${categorySelect('category_id', boot.categories, null, { activeOnly: true })}</div>
           <div class="field"><label>Кошелёк *</label><select name="wallet_id" id="exp-wallet"></select></div>
           <div class="field"><label>Кто платил *</label>${memberSelect('member_id', state.actor)}</div>
-          <div class="field"><label>Сумма, ₽ *</label><input name="amount" inputmode="decimal" placeholder="0,00" required></div>
+          <div class="field"><label>Сумма, ₽ *</label><input name="amount" inputmode="decimal" placeholder="0,00 · можно 800 + 200" required></div>
           <div class="field"><label>Дата *</label><input type="date" name="spent_at" value="${todayISO()}" required></div>
           <div class="field"><label>Назначение</label><input name="purpose" maxlength="300"></div>
           <div class="field"><label>Комментарий</label><input name="comment" maxlength="500"></div>
@@ -994,7 +1070,11 @@ PAGES.expenses = async function (app) {
       <h2 style="margin-top:0">Список расходов</h2>
       ${rows ? `<table>
         <thead><tr><th>Дата</th><th>Тип</th><th>Категория</th><th>Платил</th><th>Кошелёк</th><th>Назначение</th><th class="num">Сумма</th><th></th></tr></thead>
-        <tbody>${rows}</tbody></table>`
+        <tbody>${rows}</tbody>
+        <tfoot><tr>
+          <th colspan="6">${expPeriodLabel} — ${expenses.length} ${plural(expenses.length, 'расход', 'расхода', 'расходов')}</th>
+          <th class="num">${fmt(expTotal)}</th><th></th>
+        </tr></tfoot></table>`
         : emptyBox('Расходов по фильтру нет. Добавьте первый расход — он сразу попадёт в аналитику.')}
     </div>`;
 
