@@ -257,6 +257,7 @@ const NAV = [
   ['expenses', 'Расходы'],
   ['wallets', 'Кошельки и переводы'],
   ['obligations', 'Платежи'],
+  ['plan', 'План на месяц'],
   ['goals', 'Цели и накопления'],
   ['analytics', 'Аналитика'],
   ['reminders', 'Напоминания'],
@@ -1842,6 +1843,173 @@ PAGES.goals = async function (app) {
             await rerender(PAGES.goals);
           } catch (err) { toast(err.message, 'error'); }
         });
+      }
+    } catch (err) { fail(err); }
+  });
+};
+
+/* ===================== План на месяц (прогноз повторяющихся трат) ===================== */
+
+PAGES.plan = async function (app) {
+  const isAdmin = currentActor()?.role === 'admin';
+  const thisMonth = todayISO().slice(0, 7);
+  const [pl, summary, an, boot] = await Promise.all([
+    api('/api/plan'), api('/api/summary'),
+    api(`/api/analytics?monthKey=${thisMonth}`).catch(() => null), loadBoot(),
+  ]);
+
+  // средний доход за последние 3 завершённых месяца — ориентир «сколько можно оставить»
+  const prevMonths = ((an && an.months) || []).filter((m) => m.month < thisMonth).slice(-3);
+  const avgIncome = prevMonths.length
+    ? Math.round(prevMonths.reduce((s, m) => s + m.income_kopecks, 0) / prevMonths.length)
+    : null;
+  const need = pl.need_monthly_kopecks;
+  const canLeave = avgIncome === null ? null : avgIncome - need;
+  const kub = summary.totals.kubyshka_kopecks;
+  const editing = state.planEditId ? pl.items.find((i) => i.id === state.planEditId) : null;
+
+  const rows = pl.items.map((i) => `
+    <tr class="${i.enabled ? '' : 'muted'}">
+      <td>${h(i.name)}</td>
+      <td>${i.category_name ? categoryChip(categoryByName(i.category_name), i.category_name) : '<span class="muted">без категории</span>'}</td>
+      <td>${i.period_label}</td>
+      <td class="num">${fmt(i.amount_kopecks)}</td>
+      <td class="num">${i.enabled ? fmt(i.monthly_kopecks) : '<span class="muted">выключен</span>'}</td>
+      <td class="actions-cell">${isAdmin ? `
+        <button class="btn btn-sm" data-act="edit-plan" data-id="${i.id}">Изменить</button>
+        <button class="btn btn-sm" data-act="toggle-plan" data-id="${i.id}" data-enabled="${i.enabled ? 0 : 1}">${i.enabled ? 'Выключить' : 'Включить'}</button>
+        <button class="btn btn-sm btn-danger" data-act="del-plan" data-id="${i.id}">Удалить</button>` : ''}</td>
+    </tr>`).join('');
+
+  const enabledCount = pl.items.filter((i) => i.enabled).length;
+
+  app.innerHTML = `
+    <h1>План на месяц</h1>
+    <p class="form-hint" style="margin-top:-4px">Регулярные траты («молоко 140 ₽ каждый день», «сигареты каждые 2 дня»,
+      «проезд») — чтобы заранее видеть, сколько денег нужно на месяц, какой неприкосновенный запас
+      оставить и сколько свободно. План ничего не списывает — это ориентир. Месяц считаем за 30 дней.</p>
+
+    <div class="grid grid-4 mb">
+      <div class="card">
+        <div class="stat-label">Нужно в месяц</div>
+        <div class="stat-value">${fmt(need)}</div>
+        <div class="stat-sub">план ${fmt(pl.total_monthly_kopecks)} + фикс. платежи ${fmt(pl.obligations_monthly_kopecks)}</div>
+      </div>
+      <div class="card">
+        <div class="stat-label">Доход в месяц (ср. за 3 мес.)</div>
+        <div class="stat-value">${avgIncome === null ? '—' : fmt(avgIncome)}</div>
+        <div class="stat-sub">${avgIncome === null
+          ? 'нет данных за прошлые месяцы — появятся после доходов'
+          : `по ${prevMonths.map((m) => h(m.month.split('-')[1] + '.' + m.month.split('-')[0])).join(', ')}`}</div>
+      </div>
+      <div class="card">
+        <div class="stat-label">Можно оставить</div>
+        <div class="stat-value" ${canLeave !== null && canLeave < 0 ? 'style="color:var(--danger)"' : ''}>${canLeave === null ? '—' : fmt(canLeave)}</div>
+        <div class="stat-sub">${canLeave === null
+          ? 'доход за прошлые месяцы пока не посчитан'
+          : canLeave >= 0 ? 'доход минус обязательные траты' : 'обязательные траты выше дохода'}</div>
+      </div>
+      <div class="card">
+        <div class="stat-label">Остаток кубышки сейчас</div>
+        <div class="stat-value">${fmt(kub)}</div>
+        <div class="stat-sub">если держать план: свободно ${fmt(kub - need)}</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2 style="margin-top:0">Регулярные траты</h2>
+      ${rows ? `<table>
+        <thead><tr><th>Название</th><th>Категория</th><th>Периодичность</th><th class="num">Сумма за период</th><th class="num">В месяц</th><th></th></tr></thead>
+        <tbody>${rows}</tbody>
+        <tfoot><tr>
+          <th colspan="4">Итого в месяц — ${enabledCount} ${plural(enabledCount, 'пункт', 'пункта', 'пунктов')} включено</th>
+          <th class="num">${fmt(pl.total_monthly_kopecks)}</th><th></th>
+        </tr></tfoot></table>`
+        : emptyBox('План пока не задан. Добавьте первую регулярную трату — например, «Молоко» 140 ₽ каждый день — и сразу увидите, сколько нужно на месяц.')}
+
+      ${isAdmin ? `
+      <form id="plan-form" class="form-grid mt">
+        <div class="field"><label>Название *</label><input name="name" maxlength="120" placeholder="Молоко" required value="${editing ? h(editing.name) : ''}"></div>
+        <div class="field"><label>Категория</label>${categorySelect('category_id', boot.categories, editing ? editing.category_id : null, { allowNone: true, activeOnly: true })}</div>
+        <div class="field"><label>Повторять</label>
+          <select name="period_unit">
+            <option value="day" ${editing && editing.period_unit === 'day' ? 'selected' : ''}>каждый день</option>
+            <option value="week" ${editing && editing.period_unit === 'week' ? 'selected' : ''}>раз в неделю</option>
+            <option value="month" ${editing && editing.period_unit === 'month' ? 'selected' : ''}>раз в месяц</option>
+          </select></div>
+        <div class="field"><label>Каждые N (дней/недель/мес.)</label><input name="period_n" type="number" min="1" max="365" inputmode="numeric" value="${editing ? editing.period_n : 1}"></div>
+        <div class="field"><label>Сумма за период, ₽ *</label><input name="amount" inputmode="decimal" placeholder="0,00 · можно 140 * 2" required
+          value="${editing ? String(editing.amount_kopecks / 100).replace('.', ',') : ''}"></div>
+        <div class="field"><label> </label><button class="btn" type="submit">${editing ? 'Сохранить' : 'Добавить в план'}</button></div>
+      </form>
+      ${editing ? '<p class="form-hint">Правится пункт — <button class="btn btn-sm" type="button" id="plan-cancel">Отменить правку</button></p>' : ''}
+      <p class="form-hint" id="plan-preview"></p>
+      <p class="form-hint">Пример: «Молоко», повторять <b>каждый день</b>, сумма за период 140 ₽ → 4 200 ₽ в месяц.
+        «Сигареты» — <b>каждые 2 дня</b>, сумма за 2 дня 140 ₽ → 2 100 ₽ в месяц.
+        Сумму можно писать выражением: «140 * 2».</p>` : '<p class="form-hint">План добавляет и правит только администратор семьи — смотреть могут все.</p>'}
+    </div>`;
+
+  const form = $('#plan-form');
+  if (form) {
+    const preview = () => {
+      const el = $('#plan-preview');
+      const amount = parseAmount(form.amount.value);
+      const unit = form.period_unit.value;
+      const n = Math.max(1, Number(form.period_n.value) || 1);
+      if (amount === null) { el.textContent = 'Укажите сумму — сразу покажем прогноз на месяц.'; return; }
+      const factor = unit === 'day' ? 30 / n : unit === 'week' ? 30 / (7 * n) : 1 / n;
+      el.innerHTML = `Прогноз: <b>${fmt(Math.round(amount * factor))} в месяц</b> · за неделю ≈ ${fmt(Math.round(amount * factor * 7 / 30))}`;
+    };
+    ['input', 'change'].forEach((ev) => form.addEventListener(ev, preview));
+    preview();
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const amount = parseAmount(form.amount.value);
+      if (amount === null) { toast('Некорректная сумма', 'error'); return; }
+      const body = {
+        name: form.name.value.trim(),
+        category_id: form.category_id.value ? Number(form.category_id.value) : null,
+        period_unit: form.period_unit.value,
+        period_n: Number(form.period_n.value) || 1,
+        amount_kopecks: amount,
+      };
+      try {
+        if (state.planEditId) {
+          await api(`/api/plan/${state.planEditId}`, { method: 'PATCH', body });
+          toast('Пункт плана обновлён');
+        } else {
+          await api('/api/plan', { method: 'POST', body });
+          toast('Добавлено в план на месяц');
+        }
+        state.planEditId = null;
+        await rerender(PAGES.plan);
+      } catch (err) { toast(err.message, 'error'); }
+    });
+  }
+
+  $('#plan-cancel')?.addEventListener('click', async () => {
+    state.planEditId = null;
+    await rerender(PAGES.plan);
+  });
+
+  app.addEventListener('click', async (e) => {
+    const btn = e.target.closest('button[data-act]');
+    if (!btn) return;
+    try {
+      if (btn.dataset.act === 'edit-plan') {
+        state.planEditId = Number(btn.dataset.id);
+        await rerender(PAGES.plan);
+        $('#plan-form')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      } else if (btn.dataset.act === 'toggle-plan') {
+        await api(`/api/plan/${btn.dataset.id}/enabled`, { method: 'POST', body: { enabled: btn.dataset.enabled === '1' } });
+        toast('Статус пункта изменён');
+        await rerender(PAGES.plan);
+      } else if (btn.dataset.act === 'del-plan') {
+        if (!confirm('Удалить пункт плана?')) return;
+        await api(`/api/plan/${btn.dataset.id}`, { method: 'DELETE' });
+        toast('Пункт удалён');
+        await rerender(PAGES.plan);
       }
     } catch (err) { fail(err); }
   });

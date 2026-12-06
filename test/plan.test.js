@@ -1,0 +1,216 @@
+'use strict';
+/**
+ * План на месяц (прогноз повторяющихся трат) — ТЗ-доработка.
+ *
+ * Проверяем: математику «сколько нужно в месяц» (день/неделя/месяца, «каждые N»),
+ * валидацию, что выключенные пункты не входят в итог, что фикс. платежи из
+ * раздела «Платежи» учитываются в общей цифре «нужно в месяц», и HTTP API
+ * (права: изменения — только администратор).
+ *
+ * Режим AUTH_MODE=optional — как в test/api.test.js; рабочая база не используется
+ * (DB_PATH=:memory:).
+ */
+process.env.DB_PATH = ':memory:';
+process.env.AUTH_MODE = 'optional';
+
+const { test, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const http = require('node:http');
+
+const { migrate } = require('../src/db/migrate');
+const { initIfNeeded, getPrimaryFamily, listMembers } = require('../src/domain/setup');
+const { closeDb } = require('../src/db');
+const plan = require('../src/domain/plan');
+const references = require('../src/domain/references');
+const { createObligation } = require('../src/domain/obligations');
+
+let fid;
+let server;
+let base;
+let admin;
+let member;
+
+function req(method, path, body, actor = admin) {
+  return new Promise((resolve, reject) => {
+    const data = body ? JSON.stringify(body) : null;
+    const r = http.request(`${base}${path}`, {
+      method,
+      headers: {
+        'content-type': 'application/json',
+        ...(data ? { 'content-length': Buffer.byteLength(data) } : {}),
+        ...(actor !== null ? { 'X-Actor-Id': String(actor) } : {}),
+      },
+    }, (res) => {
+      let buf = '';
+      res.on('data', (c) => { buf += c; });
+      res.on('end', () => {
+        let json = null;
+        try { json = JSON.parse(buf); } catch { json = buf; }
+        resolve({ status: res.statusCode, body: json });
+      });
+    });
+    r.on('error', reject);
+    if (data) r.write(data);
+    r.end();
+  });
+}
+
+before(async () => {
+  migrate();
+  initIfNeeded();
+  fid = getPrimaryFamily().id;
+  const members = listMembers(fid);
+  admin = members.find((m) => m.role === 'admin').id;
+  member = members.find((m) => m.role === 'member').id;
+  const { createApp } = require('../src/server');
+  const app = createApp();
+  await new Promise((resolve) => { server = app.listen(0, resolve); });
+  base = `http://127.0.0.1:${server.address().port}`;
+});
+
+after(async () => {
+  await new Promise((resolve) => server.close(resolve));
+  closeDb();
+});
+
+/* ============ Математика «сколько нужно на месяц» ============ */
+
+test('прогноз в месяц: месяц = 30 дней', () => {
+  // «каждый день 140 ₽» → 4 200 ₽ в месяц (как в примере с молоком)
+  assert.equal(plan.monthlyKopecks({ amount_kopecks: 14000, period_unit: 'day', period_n: 1 }), 420000);
+  // «каждые 2 дня 140 ₽» (сигареты) → 2 100 ₽ в месяц
+  assert.equal(plan.monthlyKopecks({ amount_kopecks: 14000, period_unit: 'day', period_n: 2 }), 210000);
+  // раз в неделю 1 000 ₽ → 1000 × 30/7 = 4 285,71 ₽
+  assert.equal(plan.monthlyKopecks({ amount_kopecks: 100000, period_unit: 'week', period_n: 1 }), 428571);
+  // каждые 2 недели 1 000 ₽ → 2 142,86 ₽
+  assert.equal(plan.monthlyKopecks({ amount_kopecks: 100000, period_unit: 'week', period_n: 2 }), 214286);
+  // раз в месяц 50 000 ₽ → 50 000 ₽
+  assert.equal(plan.monthlyKopecks({ amount_kopecks: 5000000, period_unit: 'month', period_n: 1 }), 5000000);
+  // каждые 2 месяца 100 000 ₽ → 50 000 ₽
+  assert.equal(plan.monthlyKopecks({ amount_kopecks: 10000000, period_unit: 'month', period_n: 2 }), 5000000);
+});
+
+test('подписи периодичности по-русски', () => {
+  assert.equal(plan.periodLabel('day', 1), 'Каждый день');
+  assert.equal(plan.periodLabel('day', 2), 'Каждые 2 дня');
+  assert.equal(plan.periodLabel('day', 5), 'Каждые 5 дней');
+  assert.equal(plan.periodLabel('week', 1), 'Раз в неделю');
+  assert.equal(plan.periodLabel('week', 3), 'Каждые 3 недели');
+  assert.equal(plan.periodLabel('month', 1), 'Раз в месяц');
+  assert.equal(plan.periodLabel('month', 4), 'Каждые 4 месяца');
+});
+
+/* ============ CRUD и валидация ============ */
+
+test('создание, список, итог, выключение и удаление', () => {
+  const cat = references.listCategories(fid).find((c) => !c.archived);
+
+  const created = plan.createPlanItem(fid, {
+    name: 'Молоко', amount_kopecks: 14000, period_unit: 'day', period_n: 1, category_id: cat.id,
+  });
+  assert.equal(created.items.length, 1);
+  assert.equal(created.total_monthly_kopecks, 420000);
+  assert.equal(created.items[0].monthly_kopecks, 420000);
+  assert.equal(created.items[0].category_name, cat.name);
+  assert.equal(created.items[0].period_label, 'Каждый день');
+
+  const second = plan.createPlanItem(fid, {
+    name: 'Проезд', amount_kopecks: 10000, period_unit: 'day', period_n: 1,
+  });
+  assert.equal(second.total_monthly_kopecks, 420000 + 300000, 'итог = сумма включённых пунктов');
+  assert.equal(second.items.find((i) => i.name === 'Проезд').category_name, null);
+
+  // выключенный пункт не участвует в прогнозе, но остаётся в списке
+  const milk = second.items.find((i) => i.name === 'Молоко');
+  const off = plan.setPlanItemEnabled(fid, milk.id, false);
+  assert.equal(off.items.find((i) => i.id === milk.id).enabled, false);
+  assert.equal(off.total_monthly_kopecks, 300000);
+
+  const upd = plan.updatePlanItem(fid, milk.id, { amount_kopecks: 20000, period_n: 2 });
+  const milk2 = upd.items.find((i) => i.id === milk.id);
+  assert.equal(milk2.amount_kopecks, 20000);
+  assert.equal(milk2.period_n, 2);
+  assert.equal(milk2.monthly_kopecks, 300000, 'выключенный пункт посчитан, но в итог не входит');
+
+  const del = plan.deletePlanItem(fid, milk.id);
+  assert.equal(del.deleted, true);
+  assert.equal(del.items.length, 1);
+  assert.equal(del.total_monthly_kopecks, 300000);
+});
+
+test('валидация: плохие данные отклоняются', () => {
+  assert.throws(() => plan.createPlanItem(fid, { name: '  ', amount_kopecks: 100, period_unit: 'day', period_n: 1 }), /название/i);
+  assert.throws(() => plan.createPlanItem(fid, { name: 'X', amount_kopecks: 0, period_unit: 'day', period_n: 1 }), /сумма/i);
+  assert.throws(() => plan.createPlanItem(fid, { name: 'X', amount_kopecks: 100, period_unit: 'year', period_n: 1 }), /Периодичность/i);
+  assert.throws(() => plan.createPlanItem(fid, { name: 'X', amount_kopecks: 100, period_unit: 'day', period_n: 0 }), /каждые N/i);
+  assert.throws(() => plan.createPlanItem(fid, { name: 'X', amount_kopecks: 100, period_unit: 'day', period_n: 1000 }), /каждые N/i);
+  assert.throws(() => plan.createPlanItem(fid, { name: 'X', amount_kopecks: 100, period_unit: 'day', period_n: 1, category_id: 999999 }), /Категория/i);
+  assert.throws(() => plan.updatePlanItem(fid, 999999, { name: 'Y' }), /не найден/);
+  assert.throws(() => plan.deletePlanItem(fid, 999999), /не найден/);
+});
+
+test('в итог «нужно в месяц» входят фикс. платежи раздела «Платежи»', () => {
+  // ориентир до добавления платежей (в базе уже может быть стартовые платежи)
+  const base = plan.getPlan(fid);
+  const obBase = base.obligations_monthly_kopecks;
+
+  createObligation(fid, {
+    name: 'Аренда', planned_amount_kopecks: 3000000, period_type: 'monthly', due_day: 5, category_id: null,
+    action: 'pay',
+  });
+  const withOb = plan.getPlan(fid);
+  assert.equal(withOb.obligations_monthly_kopecks, obBase + 3000000, 'ежемесячный платёж — полная сумма');
+  assert.equal(withOb.need_monthly_kopecks, withOb.total_monthly_kopecks + obBase + 3000000);
+
+  createObligation(fid, {
+    name: 'Годовая страховка', planned_amount_kopecks: 1200000, period_type: 'annual',
+    due_day: 1, due_month: 3, category_id: null, action: 'pay',
+  });
+  const withAnnual = plan.getPlan(fid);
+  assert.equal(withAnnual.obligations_monthly_kopecks, obBase + 3000000 + 100000, 'годовое — 1/12 в месяц');
+  assert.equal(withAnnual.need_monthly_kopecks, withAnnual.total_monthly_kopecks + obBase + 3100000);
+});
+
+/* ============ HTTP API ============ */
+
+test('GET /api/plan доступен всем, изменения — только админу', async () => {
+  const get = await req('GET', '/api/plan', null, member);
+  assert.equal(get.status, 200);
+  assert.ok(Array.isArray(get.body.items));
+  assert.ok(typeof get.body.total_monthly_kopecks === 'number');
+
+  const denied = await req('POST', '/api/plan', {
+    name: 'Чужой пункт', amount_kopecks: 10000, period_unit: 'day', period_n: 1,
+  }, member);
+  assert.equal(denied.status, 403, 'участник не меняет план');
+});
+
+test('API: создание, правка, включение/выключение, удаление', async () => {
+  const before = (await req('GET', '/api/plan')).body.items.length;
+
+  const created = await req('POST', '/api/plan', {
+    name: 'Сигареты мужа', amount_kopecks: 14000, period_unit: 'day', period_n: 2, category_id: null,
+  });
+  assert.equal(created.status, 201);
+  assert.equal(created.body.items.length, before + 1);
+  const item = created.body.items.find((i) => i.name === 'Сигареты мужа');
+  assert.equal(item.monthly_kopecks, 210000, '140 ₽ каждые 2 дня → 2 100 ₽ в месяц');
+
+  const bad = await req('POST', '/api/plan', { name: '', amount_kopecks: 100, period_unit: 'day', period_n: 1 });
+  assert.equal(bad.status, 400, 'пустое имя — 400');
+
+  const patched = await req('PATCH', `/api/plan/${item.id}`, { amount_kopecks: 28000 });
+  assert.equal(patched.status, 200);
+  const patchedItem = patched.body.items.find((i) => i.id === item.id);
+  assert.equal(patchedItem.amount_kopecks, 28000);
+  assert.equal(patchedItem.monthly_kopecks, 420000, '280 ₽ каждые 2 дня → 4 200 ₽ в месяц');
+
+  const disabled = await req('POST', `/api/plan/${item.id}/enabled`, { enabled: false });
+  assert.equal(disabled.status, 200);
+  assert.equal(disabled.body.items.find((i) => i.id === item.id).enabled, false);
+
+  const del = await req('DELETE', `/api/plan/${item.id}`);
+  assert.equal(del.status, 200);
+  assert.equal(del.body.deleted, true);
+  assert.equal(del.body.items.find((i) => i.id === item.id), undefined);
+});

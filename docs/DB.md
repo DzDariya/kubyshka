@@ -72,6 +72,12 @@
 | `reminders` | напоминания | `date`, `text`, `member_id`, `status` (pending/done/postponed), `source` (manual/obligation), `source_period_id` UNIQUE (одно напоминание на период), `original_date` |
 | `budget_guides` | месячные ориентиры (план) | `category_id`, `monthly_amount_kopecks`, `enabled`, UNIQUE (family, category) |
 
+### План на месяц (миграция 005)
+
+| Таблица | Назначение | Ключевые поля |
+|---|---|---|
+| `plan_items` | прогноз регулярных трат — операций и леджера не создаёт | `name`, `amount_kopecks` (> 0), `period_unit` (day/week/month), `period_n` («каждые N»), `category_id` (SET NULL), `enabled`. Прогноз в месяц: день — `× 30 / N`, неделя — `× 30 / (7·N)`, месяц — `÷ N`; месяц считается за 30 дней |
+
 ## Целостность (помимо FK)
 
 - `CHECK`-ограничения на суммы (> 0), роли, статусы, принадлежность

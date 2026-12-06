@@ -24,6 +24,7 @@ const goals = require('../domain/goals');
 const obligations = require('../domain/obligations');
 const reminders = require('../domain/reminders');
 const budgets = require('../domain/budgets');
+const plan = require('../domain/plan');
 const references = require('../domain/references');
 const profiles = require('../domain/profiles');
 const setup = require('../domain/setup');
@@ -593,6 +594,28 @@ router.post('/budgets/:id/enabled', (req, res) => {
 router.delete('/budgets/:id', (req, res) => {
   requireAdminActor(req);
   res.json(budgets.deleteGuide(familyId(), Number(req.params.id)));
+});
+
+/* ---------- план на месяц (прогноз повторяющихся трат) ---------- */
+
+// GET доступен всем участникам (смотреть план — можно), изменения — только админ,
+// как и у бюджетных ориентиров.
+router.get('/plan', (req, res) => res.json(plan.getPlan(familyId())));
+router.post('/plan', (req, res) => {
+  requireAdminActor(req);
+  res.status(201).json(plan.createPlanItem(familyId(), req.body));
+});
+router.patch('/plan/:id', (req, res) => {
+  requireAdminActor(req);
+  res.json(plan.updatePlanItem(familyId(), Number(req.params.id), req.body));
+});
+router.post('/plan/:id/enabled', (req, res) => {
+  requireAdminActor(req);
+  res.json(plan.setPlanItemEnabled(familyId(), Number(req.params.id), !!req.body.enabled));
+});
+router.delete('/plan/:id', (req, res) => {
+  requireAdminActor(req);
+  res.json(plan.deletePlanItem(familyId(), Number(req.params.id)));
 });
 
 /* ---------- справочники ---------- */

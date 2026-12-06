@@ -80,6 +80,7 @@
 | GET | `/api/tips` | финансовые подсказки (правила, без AI) |
 | GET | `/api/activity` | активность семьи — **только admin** |
 | GET/PUT/POST/DELETE | `/api/budgets` | месячные ориентиры (план по категориям) |
+| GET/POST/PATCH/DELETE | `/api/plan`, `/api/plan/:id/enabled` | план на месяц: повторяющиеся траты `{name, amount_kopecks, period_unit: day|week|month, period_n, category_id?}` → `{items, total_monthly_kopecks, obligations_monthly_kopecks, need_monthly_kopecks}`; GET — всем, изменения — admin |
 | GET | `/api/icons` | `{items:[{key,label}]}` — галерея иконок категорий (SVG-спрайт `public/icons.svg`) |
 | GET/POST/PATCH/DELETE | `/api/sources` | источники доходов: `name`, `icon` (ключ галереи), `color` |
 | GET/POST/PATCH/DELETE | `/api/categories` | категории расходов: `name`, `icon`, `color`, `enabled` (admin) |
