@@ -75,8 +75,8 @@
 | POST | `/api/obligation-periods/:id/{pay,check,skip,undo}` | оплата (идемпотентно, одна операция), проверка, пропуск, отмена |
 | GET/POST/PATCH/DELETE | `/api/reminders`, `/api/reminders/:id/{done,postpone}` | напоминания |
 | GET | `/api/summary` | сводка главной (`free_balance`: всего − резервы − обязательства − план на месяц, `free_balance_threshold_kopecks`, предупреждения) |
-| GET | `/api/recommendation` | «сколько можно отложить» + объяснение |
-| GET | `/api/analytics?monthKey=ГГГГ-ММ` | план/факт, динамика, прогноз, предупреждения |
+| GET | `/api/recommendation` | «сколько можно отложить»: кубышка − обязательства до горизонта − **максимум**(резерв темпа, план на месяц) → `recommended_kopecks`, `pace_reserve_kopecks`, `plan_monthly_kopecks`, `plan_reserve_kopecks`, пошаговое `explanation` |
+| GET | `/api/analytics?monthKey=ГГГГ-ММ` | план/факт, динамика, прогноз, предупреждения; фильтры `monthKey`/`from`/`to` и `member` (= `memberId`); `by_category[]` — все видимые расходы периода (семейные + личные) с разбивкой `family_kopecks`/`personal_kopecks`, долей `pct` (от суммы расходов периода) и ориентиром; `balances.free_kopecks` — доступно в кубышке минус `plan_monthly_kopecks` |
 | GET | `/api/tips` | финансовые подсказки (правила, без AI) |
 | GET | `/api/activity` | активность семьи — **только admin** |
 | GET/PUT/POST/DELETE | `/api/budgets` | месячные ориентиры (план по категориям) |

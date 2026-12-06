@@ -253,6 +253,62 @@ test('факт за месяц по категориям плана и пред�
   plan.deletePlanItem(fid, secondId);
 });
 
+/* ============ Рекомендация «сколько можно отложить» (доработка 5а) ============ */
+
+test('рекомендация вычитает максимум из «резерва темпа» и «плана на месяц»', () => {
+  const summary = require('../src/domain/summary');
+  const { createIncome } = require('../src/domain/incomes');
+  const { todayISO } = require('../src/dateutil');
+  // крупный доход, чтобы рекомендация не упёрлась в ноль (обязательства в базе уже есть)
+  createIncome(fid, {
+    member_id: admin, received_at: todayISO(), amount_kopecks: 50000000,
+    storage_type: 'card', kept_kopecks: 0, family_kopecks: 50000000,
+  });
+
+  const before = summary.calculateRecommendation(fid);
+  assert.equal(before.plan_reserve_kopecks, Math.max(before.pace_reserve_kopecks, before.plan_monthly_kopecks));
+  assert.equal(
+    before.recommended_kopecks,
+    Math.max(0, before.kubyshka_free_kopecks - before.obligations_due_kopecks - before.plan_reserve_kopecks),
+    'рекомендация = кубышка − обязательства − максимум(темп, план)'
+  );
+  assert.ok(before.recommended_kopecks > 100000, 'средств достаточно, чтобы проверить вычет');
+
+  // план 1 000 ₽/мес больше темпа → вычитается план, а не сумма плана и темпа
+  const created = plan.createPlanItem(fid, { name: 'Тест 5а', amount_kopecks: 100000, period_unit: 'month', period_n: 1 });
+  const after = summary.calculateRecommendation(fid);
+  assert.equal(after.plan_monthly_kopecks, before.plan_monthly_kopecks + 100000);
+  assert.ok(after.pace_reserve_kopecks < after.plan_monthly_kopecks, 'темп расходов меньше плана');
+  assert.equal(
+    before.recommended_kopecks - after.recommended_kopecks, 100000,
+    'вычтен максимум из двух — одни и те же траты не считаются дважды'
+  );
+  assert.ok(after.recommended_kopecks >= 0);
+  assert.ok(after.explanation.some((e) => e.includes('максимум из двух')), 'объяснение показывает правило расчёта');
+
+  plan.deletePlanItem(fid, created.items.find((i) => i.name === 'Тест 5а').id);
+});
+
+test('аналитика: «свободно сейчас» учитывает план на месяц (доработка 6)', () => {
+  const analytics = require('../src/domain/analytics');
+  const { walletSummary } = require('../src/domain/wallets');
+  const { todayISO } = require('../src/dateutil');
+  const monthKey = todayISO().slice(0, 7);
+
+  const avail = walletSummary(fid).kubyshka.available;
+  const planBase = plan.monthlyTotal(fid);
+  const a = analytics.getAnalytics(fid, { monthKey });
+  assert.equal(a.balances.plan_monthly_kopecks, planBase);
+  assert.equal(a.balances.free_kopecks, avail - planBase, 'свободно = доступно в кубышке − план на месяц');
+
+  const created = plan.createPlanItem(fid, { name: 'Тест 6', amount_kopecks: 200000, period_unit: 'month', period_n: 1 });
+  const a2 = analytics.getAnalytics(fid, { monthKey });
+  assert.equal(a2.balances.free_kopecks, avail - planBase - 200000, 'план уменьшает «свободно сейчас»');
+  assert.ok(a2.balances.free_kopecks < a.balances.free_kopecks);
+
+  plan.deletePlanItem(fid, created.items.find((i) => i.name === 'Тест 6').id);
+});
+
 /* ============ HTTP API ============ */
 
 test('GET /api/plan доступен всем, изменения — только админу', async () => {

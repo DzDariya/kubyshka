@@ -2113,11 +2113,14 @@ PAGES.analytics = async function (app) {
       <td>${categoryChip(categoryByName(c.name), c.name)}</td>
       <td class="num">${c.operations}</td>
       <td class="num">${fmt(c.spent_kopecks)}</td>
+      <td class="num">${c.personal_kopecks > 0
+        ? `<span title="личные расходы">${fmt(c.personal_kopecks)}</span>`
+        : '<span class="muted">—</span>'}</td>
       <td class="num">${c.guide_kopecks !== null ? fmt(c.guide_kopecks) : '<span class="muted">—</span>'}</td>
       <td class="num">${c.rest_kopecks !== null
         ? (c.rest_kopecks < 0 ? `<b style="color:var(--danger)">${fmt(c.rest_kopecks)}</b>` : fmt(c.rest_kopecks))
         : '<span class="muted">—</span>'}</td>
-      <td class="num">${c.pct_of_family !== null ? `${c.pct_of_family}%` : ''}</td>
+      <td class="num">${c.pct !== null && c.pct !== undefined ? `${c.pct}%` : ''}</td>
       <td>${c.over_guide ? '<span class="badge badge-danger">лимит превышен</span>' : ''}</td>
     </tr>`).join('');
 
@@ -2193,14 +2196,22 @@ PAGES.analytics = async function (app) {
     }),
     Charts.card({
       title: 'Топ категорий',
-      hint: 'за период',
+      hint: 'за период, с личными расходами',
       body: Charts.hbars({
         items: a.by_category.slice(0, 8).map((c) => ({
           label: c.name,
           value: c.spent_kopecks,
           icon: iconHtml((categoryByName(c.name) || {}).icon, 'ic'),
+          // составная полоса: сколько из суммы — семейные, сколько — личные
+          segments: [
+            { value: c.family_kopecks || 0, color: '#2E6B54', title: 'Семейные' },
+            { value: c.personal_kopecks || 0, color: '#B99A59', title: 'Личные' },
+          ],
         })),
-      }),
+      }) + Charts.legend([
+        { name: 'Семейные расходы', color: '#2E6B54' },
+        { name: 'Личные расходы', color: '#B99A59' },
+      ]),
     })
   );
 
@@ -2230,11 +2241,12 @@ PAGES.analytics = async function (app) {
       <div class="card"><div class="stat-label">Отложено на цели (резервы)</div><div class="stat-value small">${fmt(t.reserved_kopecks)}</div>
         <div class="stat-sub">возвраты ${fmt(t.returned_kopecks)} · использование ${fmt(t.goal_used_kopecks)}</div></div>
       <div class="card"><div class="stat-label">Нетто-накопления</div><div class="stat-value small">${fmt(t.net_savings_kopecks)}</div></div>
-      <div class="card"><div class="stat-label">Свободно сейчас (кубышка)</div><div class="stat-value small">${fmt(a.balances.kubyshka.available)}</div>
-        <div class="stat-sub">в резервах целей: ${fmt(a.balances.reserved_total_kopecks)}</div></div>
+      <div class="card"><div class="stat-label">Свободно сейчас (кубышка)</div><div class="stat-value small">${fmt(a.balances.free_kopecks)}</div>
+        <div class="stat-sub">план на месяц: ${fmt(a.balances.plan_monthly_kopecks)} · в резервах целей: ${fmt(a.balances.reserved_total_kopecks)}</div></div>
       ${a.forecast ? `<div class="card"><div class="stat-label">Прогноз расходов до конца месяца</div>
         <div class="stat-value small">${fmt(a.forecast.projected_family_expense_kopecks)}</div>
-        <div class="stat-sub">${h(a.forecast.method)}</div></div>` : ''}
+        <div class="stat-sub">${h(a.forecast.method)}</div>
+        <div class="stat-sub">План на месяц: ${fmt(a.balances.plan_monthly_kopecks)} — отдельный ориентир, в темп прогноза не входит.</div></div>` : ''}
     </div>
 
     ${a.warnings.length ? `<div class="card">
@@ -2246,9 +2258,11 @@ PAGES.analytics = async function (app) {
     <div class="card">
       <h2 style="margin-top:0">План / факт по категориям</h2>
       <table>
-        <thead><tr><th>Категория</th><th class="num">Операций</th><th class="num">Потрачено</th><th class="num">Ориентир/мес</th><th class="num">Остаток</th><th class="num">Доля</th><th></th></tr></thead>
+        <thead><tr><th>Категория</th><th class="num">Операций</th><th class="num">Потрачено</th><th class="num">в т.ч. личные</th><th class="num">Ориентир/мес</th><th class="num">Остаток</th><th class="num">Доля</th><th></th></tr></thead>
         <tbody>${catRows}</tbody>
       </table>
+      <p class="form-hint">«Потрачено» — все расходы по категории (семейные и личные), «Доля» — от суммы расходов за период.
+        Личные расходы видит только их владелец; администратор — все.</p>
     </div>
 
     <div class="card">

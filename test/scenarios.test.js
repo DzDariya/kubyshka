@@ -430,6 +430,61 @@ test('личные расходы не попадают в семейную ан
   assert.equal(a.totals.personal_expense_kopecks, 30000);
 });
 
+test('топ категорий: личные расходы видны с разбивкой (аудит «Красота/Продукты»)', () => {
+  // Воспроизведение аудита: «Продукты» 1 034 ₽ семейных + 766 ₽ личных = 1 800 ₽,
+  // «Одежда» полностью личная (4 000 ₽) — раньше в топ не попадала вовсе.
+  income(ctx.ale.id, 500000, 'cash', { kept: 0, family: 500000 });
+  income(ctx.sas.id, 1000000, 'cash', { kept: 1000000, family: 0 });
+  const cats = references.listCategories(ctx.fid);
+  const catFood = cats.find((c) => c.name === 'Продукты');
+  const catWear = cats.find((c) => c.name === 'Одежда и обувь');
+  assert.ok(catFood && catWear, 'стартовые категории на месте');
+
+  expenses.createExpense(ctx.fid, {
+    scope: 'family', member_id: ctx.ale.id, wallet_id: ctx.kubCash.id, category_id: catFood.id,
+    amount_kopecks: 103400, spent_at: ctx.today,
+  });
+  const sasCash = ctx.findWallet('member', 'cash', ctx.sas.id).id;
+  expenses.createExpense(ctx.fid, {
+    scope: 'personal', member_id: ctx.sas.id, wallet_id: sasCash, category_id: catFood.id,
+    amount_kopecks: 76600, spent_at: ctx.today,
+  });
+  expenses.createExpense(ctx.fid, {
+    scope: 'personal', member_id: ctx.sas.id, wallet_id: sasCash, category_id: catWear.id,
+    amount_kopecks: 400000, spent_at: ctx.today,
+  });
+
+  const monthKey = ctx.today.slice(0, 7);
+  const a = analytics.getAnalytics(ctx.fid, { monthKey });
+  assert.equal(a.totals.family_expense_kopecks, 103400, 'семейные — по-прежнему только family');
+  assert.equal(a.totals.personal_expense_kopecks, 476600, 'личные — отдельной суммой');
+
+  const food = a.by_category.find((c) => c.category_id === catFood.id);
+  assert.equal(food.spent_kopecks, 180000, 'Продукты: 1 034 + 766 = 1 800 ₽');
+  assert.equal(food.family_kopecks, 103400);
+  assert.equal(food.personal_kopecks, 76600);
+
+  const wear = a.by_category.find((c) => c.category_id === catWear.id);
+  assert.ok(wear, 'полностью личная категория показана в топе');
+  assert.equal(wear.spent_kopecks, 400000);
+  assert.equal(wear.family_kopecks, 0);
+  // доля — от всех расходов периода (580 000 коп.), сумма долей ≈ 100 %
+  assert.equal(food.pct, 31);
+  assert.equal(wear.pct, 69);
+
+  // фильтр по участнику: и через member (так шлёт интерфейс), и через memberId
+  const viewer = { id: ctx.dar.id, role: 'admin' };
+  const byMember = analytics.getAnalytics(ctx.fid, { monthKey, member: ctx.sas.id }, { viewer });
+  const byMemberId = analytics.getAnalytics(ctx.fid, { monthKey, memberId: ctx.sas.id }, { viewer });
+  assert.deepEqual(byMemberId.by_category, byMember.by_category, 'member и memberId — один фильтр');
+  assert.equal(byMember.totals.family_expense_kopecks, 0, 'семейные — только автора (у Саши нет)');
+  assert.equal(byMember.totals.personal_expense_kopecks, 476600, 'личные — только Саши');
+  assert.equal(
+    byMember.by_category.find((c) => c.category_id === catFood.id).spent_kopecks, 76600,
+    'в топе участника — его личные Продукты без чужих семейных'
+  );
+});
+
 /* ============ Напоминания ============ */
 test('фильтр по датам: границы «с» и «по» включительно (аудит визуального косяка)', () => {
   const w = ctx.findWallet('member', 'cash', ctx.sas.id);

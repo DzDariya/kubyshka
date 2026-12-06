@@ -9,6 +9,7 @@ const { todayISO, monthRange, prevMonthKey, monthKeysBack, daysBetweenISO, addDa
 const { listGuides } = require('./budgets');
 const { walletSummary } = require('./wallets');
 const { calculateRecommendation, reservedTotal } = require('./summary');
+const { monthlyTotal: planMonthlyTotal } = require('./plan');
 
 function dateRangeOrDefault({ from, to, monthKey }) {
   if (monthKey) return monthRange(monthKey);
@@ -34,7 +35,10 @@ function getAnalytics(familyId, query = {}, { viewer = null } = {}) {
   const isAdmin = !viewer || viewer.role === 'admin';
   const range = dateRangeOrDefault(query);
   const prev = prevRange(range);
-  let memberId = query.memberId ? Number(query.memberId) : null;
+  // фильтр по участнику: API принимает и memberId, и member (так шлёт интерфейс)
+  const rawMember = query.memberId !== undefined && query.memberId !== '' ? query.memberId : query.member;
+  let memberId = rawMember ? Number(rawMember) : null;
+  if (memberId !== null && !Number.isFinite(memberId)) memberId = null;
   // Разграничение (ТЗ п.8): обычный участник аналитику строит только по себе
   if (!isAdmin && memberId && memberId !== Number(viewer.id)) memberId = null;
   const personalMember = memberId || (!isAdmin ? Number(viewer.id) : null);
@@ -43,6 +47,10 @@ function getAnalytics(familyId, query = {}, { viewer = null } = {}) {
   // явный фильтр по автору — только для администратора
   const memberFilter = memberId && isAdmin ? 'AND member_id = ?' : '';
   const memberParam = memberId && isAdmin ? [memberId] : [];
+  // Оба scope видимых расходов в одном фильтре: семейные (по автору записи)
+  // и личные (только свои — для участника, все — для администратора).
+  const scopeOr = `((scope = 'family'${memberFilter}) OR (scope = 'personal'${personalFilter}))`;
+  const scopeParams = [...memberParam, ...personalParam];
 
   const incomeDistributed = sumBy(
     `SELECT COALESCE(SUM(amount_kopecks), 0) AS s FROM incomes
@@ -70,15 +78,20 @@ function getAnalytics(familyId, query = {}, { viewer = null } = {}) {
     familyId, prev.from, prev.to, ...memberParam
   );
 
-  // Расходы по категориям (семейные) + сравнение с ориентиром
+  // Расходы по категориям: семейные + личные (с разбивкой), сравнение с ориентиром.
+  // Личные расходы показываем отдельной колонкой — иначе «Топ категорий»
+  // не видит часть трат (аудит: «Красота» и часть «Продуктов» — личные).
   const catRows = db.prepare(`SELECT COALESCE(e.category_id, 0) AS cid,
                                      COALESCE(c.name, 'Без категории') AS name,
+                                     SUM(CASE WHEN e.scope = 'family' THEN e.amount_kopecks ELSE 0 END) AS fam,
+                                     SUM(CASE WHEN e.scope = 'personal' THEN e.amount_kopecks ELSE 0 END) AS per,
                                      SUM(e.amount_kopecks) AS s, COUNT(*) AS cnt
                               FROM expenses e LEFT JOIN categories c ON c.id = e.category_id
-                              WHERE e.family_id = ? AND e.scope = 'family' AND e.spent_at BETWEEN ? AND ?
-                              GROUP BY cid ORDER BY s DESC`).all(familyId, range.from, range.to);
+                              WHERE e.family_id = ? AND e.spent_at BETWEEN ? AND ? AND ${scopeOr}
+                              GROUP BY cid ORDER BY s DESC`).all(familyId, range.from, range.to, ...scopeParams);
   const guides = listGuides(familyId);
   const guideByCat = new Map(guides.map((g) => [g.category_id, g]));
+  const totalSpent = familyExpense + personalExpense;
   const byCategory = catRows.map((r) => {
     const g = r.cid ? guideByCat.get(r.cid) : null;
     const guide = g && g.enabled ? g.monthly_amount_kopecks : null;
@@ -86,11 +99,13 @@ function getAnalytics(familyId, query = {}, { viewer = null } = {}) {
       category_id: r.cid || null,
       name: r.name,
       spent_kopecks: r.s,
+      family_kopecks: r.fam,
+      personal_kopecks: r.per,
       operations: r.cnt,
       guide_kopecks: guide,
       rest_kopecks: guide !== null ? guide - r.s : null,
       over_guide: guide !== null && r.s > guide,
-      pct_of_family: familyExpense > 0 ? Math.round((r.s / familyExpense) * 1000) / 10 : null,
+      pct: totalSpent > 0 ? Math.round((r.s / totalSpent) * 1000) / 10 : null,
     };
   });
 
@@ -102,11 +117,13 @@ function getAnalytics(familyId, query = {}, { viewer = null } = {}) {
         category_id: g.category_id,
         name: g.category_name,
         spent_kopecks: 0,
+        family_kopecks: 0,
+        personal_kopecks: 0,
         operations: 0,
         guide_kopecks: g.enabled ? g.monthly_amount_kopecks : null,
         rest_kopecks: g.enabled ? g.monthly_amount_kopecks : null,
         over_guide: false,
-        pct_of_family: null,
+        pct: null,
       });
     }
   }
@@ -154,6 +171,10 @@ function getAnalytics(familyId, query = {}, { viewer = null } = {}) {
     familyId, range.from, range.to
   );
 
+  // Формат сумм нужен и в прогнозе, и в предупреждениях
+  const { formatRub } = require('../money');
+  const settings = require('./setup').getSettings(familyId);
+
   // Прогноз до конца месяца (только если диапазон — текущий месяц)
   const today = todayISO();
   const isCurrentMonth = range.from <= today && range.to >= today && range.to.slice(0, 7) === today.slice(0, 7);
@@ -167,7 +188,7 @@ function getAnalytics(familyId, query = {}, { viewer = null } = {}) {
       days_in_month: dim,
       projected_family_expense_kopecks: projected,
       delta_vs_prev_month_kopecks: null,
-      method: `Темп ${familyExpense} коп. за ${day} дн. × ${dim} дн. — линейная оценка, не гарантия.`,
+      method: `Темп ${formatRub(familyExpense)} за ${day} дн. × ${dim} дн. — линейная оценка, не гарантия.`,
     };
     const prevM = prevMonthKey(range.to.slice(0, 7));
     const pr = monthRange(prevM);
@@ -178,8 +199,6 @@ function getAnalytics(familyId, query = {}, { viewer = null } = {}) {
   }
 
   // Предупреждения: лимиты и рост расходов
-  const { formatRub } = require('../money');
-  const settings = require('./setup').getSettings(familyId);
   const warnPct = settings.budget_warn_percent; // порог бюджета (ТЗ п.19), % — настраивает администратор
   const warnings = [];
   for (const c of byCategory) {
@@ -207,11 +226,11 @@ function getAnalytics(familyId, query = {}, { viewer = null } = {}) {
       });
     }
   }
-  // Рост конкретных категорий
+  // Рост конкретных категорий (тот же состав расходов, что и в by_category)
   const prevCats = new Map(db.prepare(`SELECT COALESCE(category_id, 0) AS cid, SUM(amount_kopecks) AS s
-                                       FROM expenses WHERE family_id = ? AND scope = 'family'
-                                       AND spent_at BETWEEN ? AND ? GROUP BY cid`)
-    .all(familyId, prev.from, prev.to).map((r) => [r.cid, r.s]));
+                                       FROM expenses WHERE family_id = ? AND spent_at BETWEEN ? AND ? AND ${scopeOr}
+                                       GROUP BY cid`)
+    .all(familyId, prev.from, prev.to, ...scopeParams).map((r) => [r.cid, r.s]));
   for (const c of catRows) {
     const before = prevCats.get(c.cid) || 0;
     const delta = c.s - before;
@@ -247,6 +266,7 @@ function getAnalytics(familyId, query = {}, { viewer = null } = {}) {
 
   const ws = walletSummary(familyId, { viewer });
   const empty = familyExpense === 0 && incomeDistributed === 0;
+  const planMonthly = planMonthlyTotal(familyId);
 
   return {
     range,
@@ -276,6 +296,9 @@ function getAnalytics(familyId, query = {}, { viewer = null } = {}) {
       kubyshka: ws.kubyshka,
       personal_total: ws.personal_total,
       reserved_total_kopecks: reservedTotal(familyId),
+      // «свободно сейчас» — как на главной: доступно в кубышке минус план на месяц
+      plan_monthly_kopecks: planMonthly,
+      free_kopecks: ws.kubyshka.available - planMonthly,
     },
     data_days: dataDays,
     confidence: dataDays >= 45 ? 'normal' : 'low',
@@ -357,13 +380,13 @@ function getTips(familyId, { viewer = null } = {}) {
       type: 'free_funds',
       title: 'Можно отложить в накопления',
       text: `Предложение: до ${Math.round(rec.recommended_kopecks / 100)} ₽. ${rec.explanation[1]} ${rec.explanation[2]}`,
-      basis: `Расчёт свободных средств: кубышка − обязательства до ${rec.horizon_days} дн. − темп расходов до конца месяца.`,
+      basis: `Расчёт свободных средств: кубышка − обязательства до ${rec.horizon_days} дн. − максимум из темпа расходов до конца месяца и плана на месяц.`,
     });
   } else if (rec.is_deficit) {
     tips.push({
       type: 'deficit',
       title: 'Свободных средств сейчас нет',
-      text: 'После учёта ближайших обязательств и темпа расходов свободного остатка на отложение не остаётся.',
+      text: 'После учёта ближайших обязательств и расходов до конца месяца (темп или план на месяц — что больше) свободного остатка на отложение не остаётся.',
       basis: rec.explanation.join(' '),
     });
   }

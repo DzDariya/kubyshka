@@ -168,14 +168,20 @@ function calculateRecommendation(familyId, { viewer = null } = {}) {
   const dataDays = earliest ? Math.max(0, daysBetweenISO(String(earliest).slice(0, 10), today)) : 0;
   const confident = dataDays >= 45 && incRow.c > 0;
 
-  let recommended = kubyshkaFree - obligationsDue - paceReserve;
+  // Регулярные траты из «Плана на месяц» и темп расходов описывают одни и те же
+  // будущие траты (продукты, проезд): вычитаем максимум из двух, чтобы не
+  // посчитать их дважды (доработка 5а).
+  const planMonthly = planMonthlyTotal(familyId);
+  const planReserve = Math.max(paceReserve, planMonthly);
+
+  let recommended = kubyshkaFree - obligationsDue - planReserve;
   const deficit = recommended < 0;
   if (recommended < 0) recommended = 0;
 
   const explanation = [
     `Свободно в кубышке: ${formatRub(kubyshkaFree)} (без учёта зарезервированного на цели).`,
     `Обязательные платежи за ближайшие ${horizonDays} дн.: ${formatRub(obligationsDue)}${overdueCount ? ` (включая ${overdueCount} просроченных)` : ''}.`,
-    `Темп семейных расходов за 30 дней: ${formatRub(famExp30)}, до конца месяца осталось ${daysLeft} дн. → резерв темпа ${formatRub(paceReserve)}`,
+    `Темп семейных расходов за 30 дней: ${formatRub(famExp30)}, до конца месяца осталось ${daysLeft} дн. → резерв темпа ${formatRub(paceReserve)}; план на месяц ${formatRub(planMonthly)} → в расчёт берётся максимум из двух: ${formatRub(planReserve)} (иначе одни и те же траты учлись бы дважды).`,
     `Уже зарезервировано на цели: ${formatRub(reserved)} (не входит в свободный остаток).`,
     deficit
       ? 'Расчёт даёт отрицательное значение: свободных средств для отложения сейчас нет.'
@@ -196,6 +202,8 @@ function calculateRecommendation(familyId, { viewer = null } = {}) {
     obligations_unknown: obligationsUnknown,
     check_tasks: checkTasks,
     pace_reserve_kopecks: paceReserve,
+    plan_monthly_kopecks: planMonthly,
+    plan_reserve_kopecks: planReserve,
     family_expense_30d_kopecks: famExp30,
     income_60d_kopecks: incRow.s,
     recommended_kopecks: recommended,
