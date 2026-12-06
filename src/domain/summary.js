@@ -15,6 +15,7 @@ const { getSettings } = require('./setup');
 const { listIncomes } = require('./incomes');
 const { listExpenses } = require('./expenses');
 const { listTransfers } = require('./transfers');
+const { monthlyTotal: planMonthlyTotal } = require('./plan');
 
 /** Общая сумма зарезервированных на цели денег (по всем кошелькам) */
 function reservedTotal(familyId) {
@@ -223,17 +224,20 @@ function getSummary(familyId, { viewer = null } = {}) {
   const goals = listGoals(familyId);
   const recommendation = calculateRecommendation(familyId, { viewer });
 
-  // Свободный остаток и предупреждение (ТЗ п.18): общая сумма − резервы − ближайшие обязательства.
+  // Свободный остаток и предупреждение (ТЗ п.18): общая сумма − резервы − ближайшие
+  // обязательства − план на месяц (регулярные траты раздела «План на месяц» —
+  // деньги, которые понадобятся в этом месяце по прогнозу).
   // Порог настраивает администратор; автоматических действий нет — только объяснение.
   const obligationsDue = obligations.reduce((s, p) => s + (p.planned_amount_kopecks || 0), 0);
-  const freeBalance = totalMoney - reserved - obligationsDue;
+  const planMonthly = planMonthlyTotal(familyId);
+  const freeBalance = totalMoney - reserved - obligationsDue - planMonthly;
   const threshold = settings.free_balance_threshold_kopecks;
   const warnings = [];
   if (threshold > 0 && freeBalance < threshold) {
     warnings.push({
       type: 'free_balance',
       title: 'Свободный остаток ниже порога',
-      text: `Свободно ${formatRub(freeBalance)} = все деньги ${formatRub(totalMoney)} − резервы на цели ${formatRub(reserved)} − ближайшие обязательства ${formatRub(obligationsDue)}; порог предупреждения ${formatRub(threshold)}. Это не запрет действий — просто проверьте, хватит ли средств на планы. Порог настраивается администратором в настройках.`,
+      text: `Свободно ${formatRub(freeBalance)} = все деньги ${formatRub(totalMoney)} − резервы на цели ${formatRub(reserved)} − ближайшие обязательства ${formatRub(obligationsDue)} − план на месяц ${formatRub(planMonthly)}; порог предупреждения ${formatRub(threshold)}. Это не запрет действий — просто проверьте, хватит ли средств на планы. Порог настраивается администратором в настройках.`,
       free_balance_kopecks: freeBalance,
       threshold_kopecks: threshold,
     });
@@ -260,6 +264,7 @@ function getSummary(familyId, { viewer = null } = {}) {
       total_kopecks: totalMoney,
       reserved_kopecks: reserved,
       obligations_kopecks: obligationsDue,
+      plan_monthly_kopecks: planMonthly,
       free_kopecks: freeBalance,
       threshold_kopecks: threshold,
       below_threshold: threshold > 0 && freeBalance < threshold,

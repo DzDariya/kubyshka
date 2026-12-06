@@ -74,7 +74,7 @@
 | GET/POST/PATCH/DELETE | `/api/obligations`, `/api/obligations/upcoming`, `/api/obligations/history` | регулярные платежи и периоды |
 | POST | `/api/obligation-periods/:id/{pay,check,skip,undo}` | оплата (идемпотентно, одна операция), проверка, пропуск, отмена |
 | GET/POST/PATCH/DELETE | `/api/reminders`, `/api/reminders/:id/{done,postpone}` | напоминания |
-| GET | `/api/summary` | сводка главной (в т.ч. `free_balance_threshold_kopecks`, предупреждения) |
+| GET | `/api/summary` | сводка главной (`free_balance`: всего − резервы − обязательства − план на месяц, `free_balance_threshold_kopecks`, предупреждения) |
 | GET | `/api/recommendation` | «сколько можно отложить» + объяснение |
 | GET | `/api/analytics?monthKey=ГГГГ-ММ` | план/факт, динамика, прогноз, предупреждения |
 | GET | `/api/tips` | финансовые подсказки (правила, без AI) |

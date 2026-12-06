@@ -171,6 +171,30 @@ test('в итог «нужно в месяц» входят фикс. плате
   assert.equal(withAnnual.need_monthly_kopecks, withAnnual.total_monthly_kopecks + obBase + 3100000);
 });
 
+/* ============ Свободный остаток на главной ============ */
+
+test('свободный остаток на главной уменьшается на план на месяц', () => {
+  const summary = require('../src/domain/summary');
+  const before = summary.getSummary(fid).free_balance;
+  const basePlan = before.plan_monthly_kopecks; // в тестовой базе уже есть пункт из проверки CRUD
+
+  // 100 ₽ каждый день → 3 000 ₽ в месяц
+  const created = plan.createPlanItem(fid, {
+    name: 'Проезд (проверка)', amount_kopecks: 10000, period_unit: 'day', period_n: 1,
+  });
+  const after = summary.getSummary(fid).free_balance;
+  assert.equal(after.plan_monthly_kopecks, basePlan + 300000);
+  assert.equal(after.free_kopecks, before.free_kopecks - 300000,
+    'свободный остаток = деньги − резервы − обязательства − план на месяц');
+
+  // выключенный пункт в расчёт не идёт
+  const id = created.items.find((i) => i.name === 'Проезд (проверка)').id;
+  plan.setPlanItemEnabled(fid, id, false);
+  assert.equal(summary.getSummary(fid).free_balance.plan_monthly_kopecks, basePlan,
+    'выключенный пункт не уменьшает остаток');
+  plan.deletePlanItem(fid, id);
+});
+
 /* ============ HTTP API ============ */
 
 test('GET /api/plan доступен всем, изменения — только админу', async () => {

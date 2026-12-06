@@ -105,6 +105,14 @@ function listPlanItems(familyId) {
   return rows.map(toItem);
 }
 
+/** Итог по включённым пунктам плана, копейки (без фикс. платежей) —
+    нужен сводке главной страницы для «свободного остатка». */
+function monthlyTotal(familyId) {
+  return listPlanItems(familyId)
+    .filter((i) => i.enabled)
+    .reduce((s, i) => s + i.monthly_kopecks, 0);
+}
+
 /**
  * План + сводка для карточек:
  *   total_monthly_kopecks    — итого в месяц по включённым пунктам плана;
@@ -183,5 +191,5 @@ function deletePlanItem(familyId, id) {
 
 module.exports = {
   listPlanItems, getPlan, createPlanItem, updatePlanItem, setPlanItemEnabled, deletePlanItem,
-  monthlyKopecks, periodLabel, monthFactor,
+  monthlyTotal, monthlyKopecks, periodLabel, monthFactor,
 };

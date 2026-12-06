@@ -567,7 +567,10 @@ PAGES.main = async function (app) {
         <div class="stat-label">Свободный остаток</div>
         <div class="stat-value">${fmt(s.free_balance.free_kopecks)}</div>
         <div class="stat-sub">всего ${fmt(s.free_balance.total_kopecks)} − резервы ${fmt(s.free_balance.reserved_kopecks)}
-          − обязательства ${fmt(s.free_balance.obligations_kopecks)}${s.free_balance.below_threshold ? ' · <b>ниже порога</b>' : ''}</div>
+          − обязательства ${fmt(s.free_balance.obligations_kopecks)} − план на месяц ${fmt(s.free_balance.plan_monthly_kopecks)}
+          ${s.free_balance.below_threshold ? '· <b>ниже порога</b>' : ''}</div>
+        ${s.free_balance.plan_monthly_kopecks > 0
+          ? '<div class="stat-sub"><a href="#/plan">План на месяц — регулярные траты</a></div>' : ''}
       </div>
     </div>
 
@@ -1858,11 +1861,26 @@ PAGES.plan = async function (app) {
     api(`/api/analytics?monthKey=${thisMonth}`).catch(() => null), loadBoot(),
   ]);
 
-  // средний доход за последние 3 завершённых месяца — ориентир «сколько можно оставить»
-  const prevMonths = ((an && an.months) || []).filter((m) => m.month < thisMonth).slice(-3);
-  const avgIncome = prevMonths.length
-    ? Math.round(prevMonths.reduce((s, m) => s + m.income_kopecks, 0) / prevMonths.length)
-    : null;
+  // Доход «за месяц»: точка отчёта — начало использования приложения (первый месяц
+  // с операциями). Пока завершённых месяцев нет — берём факт текущего месяца,
+  // дальше — среднее за последние 3 завершённых месяца (не раньше первого месяца).
+  const months = (an && an.months) || [];
+  const hasData = (m) => m.income_kopecks > 0 || m.family_expense_kopecks > 0;
+  const startMonth = (months.find(hasData) || {}).month || '';
+  const doneMonths = months
+    .filter((m) => m.month < thisMonth && m.month >= startMonth && hasData(m)).slice(-3);
+  const curMonth = months.find((m) => m.month === thisMonth);
+  let avgIncome = null;
+  let incomeSub;
+  if (doneMonths.length) {
+    avgIncome = Math.round(doneMonths.reduce((s, m) => s + m.income_kopecks, 0) / doneMonths.length);
+    incomeSub = `среднее по ${doneMonths.map((m) => h(`${m.month.split('-')[1]}.${m.month.split('-')[0]}`)).join(', ')}`;
+  } else if (curMonth) {
+    avgIncome = curMonth.income_kopecks;
+    incomeSub = 'факт за текущий месяц (первый месяц приложения)';
+  } else {
+    incomeSub = 'нет данных — появятся после доходов';
+  }
   const need = pl.need_monthly_kopecks;
   const canLeave = avgIncome === null ? null : avgIncome - need;
   const kub = summary.totals.kubyshka_kopecks;
@@ -1896,11 +1914,9 @@ PAGES.plan = async function (app) {
         <div class="stat-sub">план ${fmt(pl.total_monthly_kopecks)} + фикс. платежи ${fmt(pl.obligations_monthly_kopecks)}</div>
       </div>
       <div class="card">
-        <div class="stat-label">Доход в месяц (ср. за 3 мес.)</div>
+        <div class="stat-label">Доход в месяц</div>
         <div class="stat-value">${avgIncome === null ? '—' : fmt(avgIncome)}</div>
-        <div class="stat-sub">${avgIncome === null
-          ? 'нет данных за прошлые месяцы — появятся после доходов'
-          : `по ${prevMonths.map((m) => h(m.month.split('-')[1] + '.' + m.month.split('-')[0])).join(', ')}`}</div>
+        <div class="stat-sub">${incomeSub}</div>
       </div>
       <div class="card">
         <div class="stat-label">Можно оставить</div>
