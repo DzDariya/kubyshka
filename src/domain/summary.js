@@ -19,8 +19,13 @@ const { monthlyTotal: planMonthlyTotal } = require('./plan');
 
 /** Общая сумма зарезервированных на цели денег (по всем кошелькам) */
 function reservedTotal(familyId) {
-  const row = getDb().prepare(`SELECT COALESCE(SUM(amount_kopecks), 0) AS s FROM ledger_entries
-                               WHERE family_id = ? AND bucket = 'reserved'`).get(familyId);
+  // Резервы кошельков вне бюджета не вычитаются из итога: их остаток и так
+  // не входит во «Всего», двойного вычитания не должно быть.
+  const row = getDb().prepare(`SELECT COALESCE(SUM(e.amount_kopecks), 0) AS s
+                               FROM ledger_entries e
+                               LEFT JOIN wallets w ON w.id = e.wallet_id
+                               WHERE e.family_id = ? AND e.bucket = 'reserved'
+                                 AND COALESCE(w.include_in_budget, 1) = 1`).get(familyId);
   return row.s;
 }
 

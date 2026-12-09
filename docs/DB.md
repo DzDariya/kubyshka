@@ -4,8 +4,9 @@
 Файлы: `data/treker.db` (рабочая), `data/demo.db` (демо, изолирована),
 `data/backups/*.db` (копии). Миграции: `src/db/migrations/*.sql`
 (`001_init`, `002_profiles_categories`, `003_auth`, `004_source_icons`,
-`005_plan`, `006_income_wallets`), применяются автоматически при старте
-(журнал в таблице `schema_migrations`), вручную — `npm run migrate`.
+`005_plan`, `006_income_wallets`, `007_wallet_budget`), применяются
+автоматически при старте (журнал в таблице `schema_migrations`), вручную —
+`npm run migrate`.
 
 **Правило сумм: все денежные колонки — целые копейки (INTEGER), суффикс
 `_kopecks`. Денежных колонок с плавающей точкой в схеме нет.**
@@ -18,7 +19,7 @@
 |---|---|---|
 | `families` | семейное пространство (модель допускает несколько семей) | `name` |
 | `members` | участники | `name`, `role` (admin/member), `archived`, `display_name`, `avatar_kind` (initials/upload/multi), `avatar_file`, `multi_avatar`, `accent_color`, `pin_hash`/`pin_salt` (scrypt), `hide_balance` (0/1, персональная маска сумм), `telegram_id`/`telegram_linked_at` (дополнительная идентификация, не устройство) |
-| `wallets` | кошельки: `owner_type='family'` — кубышка, `'member'` — личный | `kind` (kubyshka/personal), `storage_type` (cash/card/other), `archived`. У одного владельца может быть несколько кошельков одного `storage_type` (дебетовая и кредитная карта) — уникально только `name` у владельца. При создании возможен начальный остаток (`opening_kopecks` → проводка `adjustment`). Физическое удаление (`DELETE /api/wallets/:id`) — только если кошелёк без операций: пуст или в нём лишь начальный остаток; `ledger_entries.wallet_id` — `ON DELETE CASCADE`, поэтому стёрла бы историю |
+| `wallets` | кошельки: `owner_type='family'` — кубышка, `'member'` — личный | `kind` (kubyshka/personal), `storage_type` (cash/card/other), `archived`, `include_in_budget` (0/1, миграция 007 — остаток входит в «Всего»/«Свободный остаток»; 0 — обычно кредитная карта: остаток не считается, операции с кошельком считаются), `credit_limit_kopecks` (INTEGER ≥ 0 или NULL — лимит кредитной карты; доступно = остаток, потрачено = лимит − остаток). У одного владельца может быть несколько кошельков одного `storage_type` (дебетовая и кредитная карта) — уникально только `name` у владельца. При создании возможен начальный остаток (`opening_kopecks` → проводка `adjustment`); без него при заданном лимите кошелёк открывается на весь лимит. Физическое удаление (`DELETE /api/wallets/:id`) — только если кошелёк без операций: пуст или в нём лишь начальный остаток; `ledger_entries.wallet_id` — `ON DELETE CASCADE`, поэтому стёрла бы историю |
 | `income_sources` | источники доходов (справочник) | `name` UNIQUE, `icon` (ключ галереи), `color` |
 | `categories` | категории расходов (справочник) | `name` UNIQUE, `icon`, `color`, `enabled` |
 | `settings` | настройки семьи key/value (`horizon_days`, `free_balance_threshold_kopecks` — порог свободного остатка, `budget_warn_percent` — порог бюджета, %) | PK (family_id, key) |

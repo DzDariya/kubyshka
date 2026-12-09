@@ -226,6 +226,47 @@ test('кошельки через API: админ добавляет/переи�
   assert.equal(used.status, 400);
 });
 
+test('кошелёк через API: лимит кредитной карты и учёт в общем бюджете', async () => {
+  const sum0 = await req('GET', '/api/summary', null, null);
+  const before = sum0.body.totals.all_money_kopecks;
+
+  const created = await req('POST', '/api/wallets', {
+    name: 'КК Сбер', owner_type: 'family', storage_type: 'card',
+    credit_limit_kopecks: 13000000, include_in_budget: false,
+  }, admin);
+  assert.equal(created.status, 201);
+  assert.equal(created.body.credit_limit_kopecks, 13000000, 'лимит принят');
+  assert.equal(created.body.credit_limit_spent_kopecks, 0, 'потрачено 0');
+  assert.equal(created.body.include_in_budget, false, 'кошелёк вне бюджета');
+  assert.equal(created.body.available_kopecks, 13000000, 'карта открыта сразу на весь лимит');
+
+  // остаток «вне бюджета» не увеличил «Всего», но кошелёк виден в списке
+  const sum1 = await req('GET', '/api/summary', null, null);
+  assert.equal(sum1.body.totals.all_money_kopecks, before, 'лимит кредитки — не деньги семьи');
+  assert.ok(sum1.body.wallets.some((w) => w.id === created.body.id), 'карта видна в списке кошельков');
+
+  // вернули в бюджет и подняли лимит
+  const patched = await req('PATCH', `/api/wallets/${created.body.id}`, {
+    include_in_budget: true, credit_limit_kopecks: 15000000,
+  }, admin);
+  assert.equal(patched.status, 200);
+  assert.equal(patched.body.include_in_budget, true);
+  assert.equal(patched.body.credit_limit_kopecks, 15000000);
+  const sum2 = await req('GET', '/api/summary', null, null);
+  assert.equal(sum2.body.totals.all_money_kopecks, before + 13000000, 'остаток вернулся в «Всего»');
+
+  // валидация флага, лимита и пустого PATCH
+  assert.equal((await req('PATCH', `/api/wallets/${created.body.id}`, { include_in_budget: 'yes' }, admin)).status, 400);
+  assert.equal((await req('PATCH', `/api/wallets/${created.body.id}`, { credit_limit_kopecks: -1 }, admin)).status, 400);
+  assert.equal((await req('PATCH', `/api/wallets/${created.body.id}`, {}, admin)).status, 400);
+  // не-админ не переключает настройки кошелька
+  assert.equal((await req('PATCH', `/api/wallets/${created.body.id}`, { include_in_budget: false }, member)).status, 403);
+
+  // прибираем за собой: пустой неиспользованный кошелёк удаляется
+  const del = await req('DELETE', `/api/wallets/${created.body.id}`, null, admin);
+  assert.equal(del.status, 200);
+});
+
 test('настройки: не-админ не может изменить горизонт планирования', async () => {
   const denied = await req('PATCH', '/api/settings', { horizon_days: 45 }, member);
   assert.equal(denied.status, 403);

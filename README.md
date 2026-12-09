@@ -34,6 +34,6 @@
 
 ## 🔧 Для разработчиков
 Node.js 26+ (встроенная `node:sqlite`), Express, SQLite, ванильный JavaScript без фреймворков.
-`public/` — интерфейс, `src/` — сервер и REST API, `test/` — 98 автотестов, `data/` — база и резервные копии.
+`public/` — интерфейс, `src/` — сервер и REST API, `test/` — 101 автотестов, `data/` — база и резервные копии.
 Есть публичный деплой на Railway и необязательный вход через Telegram Mini App.
 Подробности — в [docs/TECHNICAL.md](docs/TECHNICAL.md), а также `docs/API.md`, `docs/ARCHITECTURE.md`, `docs/DB.md`.

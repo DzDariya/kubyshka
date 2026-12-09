@@ -255,6 +255,11 @@ tr.row-click:hover { background: var(--accent-soft); cursor: pointer; }
 .table-wallets .w-note { color: var(--warn); }
 .table-wallets .w-acts { display: flex; flex-wrap: wrap; gap: 4px; align-items: flex-start; justify-content: flex-end; }
 .table-wallets .w-acts .btn { white-space: nowrap; }
+/* панель настройки кошелька: раскрыта под строкой, на всю ширину таблицы */
+.table-wallets .w-edit-row td { background: var(--accent-soft); }
+.table-wallets .w-edit-form .form-grid { grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); }
+.table-wallets .w-edit-form .form-hint { display: block; margin-top: 4px; }
+.table-wallets .w-edit-form .form-actions { margin-top: 8px; }
 
 /* ---------- значки и цвета категорий ---------- */
 

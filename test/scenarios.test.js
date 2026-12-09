@@ -770,6 +770,80 @@ test('Е6: перевод обязательства — явный кошелё
   }), /не личный кошелёк ответственного/);
 });
 
+/* ============ Кредитная карта: лимит и учёт в общем бюджете ============ */
+test('КК: лимит — доступно = остаток, потрачено = лимит − остаток; остаток вне бюджета', () => {
+  const totalBefore = familyTotalMoney(ctx.fid);
+  const sumBefore = summary.getSummary(ctx.fid);
+
+  const credit = wallets.createWallet(ctx.fid, {
+    name: 'КК Сбер', owner_type: 'member', owner_member_id: ctx.dar.id, storage_type: 'card',
+    credit_limit_kopecks: 13000000, include_in_budget: false,
+  });
+  // карта открыта сразу на весь лимит: «сумма на кошельке» не указана
+  assert.equal(credit.available_kopecks, 13000000, 'доступно = лимит');
+  assert.equal(credit.credit_limit_kopecks, 13000000);
+  assert.equal(credit.credit_limit_spent_kopecks, 0, 'потрачено 0');
+  assert.equal(credit.include_in_budget, false, 'флаг сохранён и отдан API');
+  assert.equal(familyTotalMoney(ctx.fid), totalBefore, 'остаток чужих денег не в «Всего»');
+
+  // траты с карты считаются как обычно: и в остатке, и в аналитике
+  fillExamples(ctx.fid);
+  const cat = references.listCategories(ctx.fid).find((c) => c.name === 'Продукты');
+  expenses.createExpense(ctx.fid, {
+    scope: 'personal', member_id: ctx.dar.id, wallet_id: credit.id,
+    category_id: cat.id, amount_kopecks: 300000, spent_at: ctx.today,
+  });
+  const w = wallets.listWallets(ctx.fid).find((x) => x.id === credit.id);
+  assert.equal(w.available_kopecks, 12700000, 'доступно к трате уменьшилось');
+  assert.equal(w.credit_limit_spent_kopecks, 300000, 'потрачено 3 000 ₽ из лимита 130 000 ₽');
+  const a = analytics.getAnalytics(ctx.fid, { monthKey: ctx.today.slice(0, 7) });
+  assert.equal(a.totals.personal_expense_kopecks, 300000, 'трата с карты попала в аналитику');
+  assert.equal(familyTotalMoney(ctx.fid), totalBefore, 'и остаток карты по-прежнему вне «Всего»');
+
+  // сводка: кошелёк виден в списке, но в итоги не входит
+  const s = summary.getSummary(ctx.fid);
+  assert.ok(s.wallets.some((x) => x.id === credit.id), 'карта видна в списке кошельков');
+  assert.equal(s.totals.all_money_kopecks, sumBefore.totals.all_money_kopecks, '«Всего» без остатка карты');
+  assert.equal(s.totals.personal_total_kopecks, sumBefore.totals.personal_total_kopecks, 'личные — без карты');
+  assert.equal(s.free_balance.total_kopecks, s.totals.all_money_kopecks, 'свободный остаток считается от того же «Всего»');
+
+  // вернули в бюджет — остаток появился в итоге ровно на свою величину
+  const upd = wallets.updateWallet(credit.id, ctx.fid, { include_in_budget: true });
+  assert.equal(upd.include_in_budget, true);
+  assert.equal(familyTotalMoney(ctx.fid), totalBefore + 12700000, '130 000 − 3 000 = 127 000 ₽ в итоге');
+
+  // валидация: лимит и флаг
+  assert.throws(() => wallets.createWallet(ctx.fid, {
+    name: 'КК с отрицательным лимитом', owner_type: 'family', storage_type: 'card',
+    credit_limit_kopecks: -100,
+  }), /лимит карты/);
+  assert.throws(() => wallets.createWallet(ctx.fid, {
+    name: 'КК с дробным лимитом', owner_type: 'family', storage_type: 'card',
+    credit_limit_kopecks: 12.5,
+  }), /лимит карты/);
+  assert.throws(() => wallets.createWallet(ctx.fid, {
+    name: 'КК с мусором в флаге', owner_type: 'family', storage_type: 'card',
+    include_in_budget: 'yes',
+  }), /да\/нет/);
+  assert.throws(() => wallets.updateWallet(credit.id, ctx.fid, {}), /Нечего менять/);
+  assert.throws(() => wallets.updateWallet(credit.id, ctx.fid, { credit_limit_kopecks: -1 }), /лимит карты/);
+});
+
+test('КК: лимит по умолчанию не задан, кошелёк по умолчанию в бюджете; пустой лимит снимается', () => {
+  const plain = wallets.createWallet(ctx.fid, {
+    name: 'Саша, наличные на работе', owner_type: 'member', owner_member_id: ctx.sas.id, storage_type: 'cash',
+  });
+  assert.equal(plain.include_in_budget, true, 'по умолчанию остаток в бюджете');
+  assert.equal(plain.credit_limit_kopecks, null, 'лимита нет — не кредитная карта');
+  assert.equal(plain.credit_limit_spent_kopecks, null);
+
+  // лимит задали, потом сняли пустым полем
+  const upd = wallets.updateWallet(plain.id, ctx.fid, { credit_limit_kopecks: 500000 });
+  assert.equal(upd.credit_limit_kopecks, 500000);
+  const cleared = wallets.updateWallet(plain.id, ctx.fid, { credit_limit_kopecks: null });
+  assert.equal(cleared.credit_limit_kopecks, null, 'лимит снят');
+});
+
 test('Е7: период, оплаченный заранее, сразу виден в истории (аудит «оплата исчезла»)', () => {
   income(ctx.dar.id, 1000000, 'card', { kept: 0, family: 1000000 });
   const up = obligations.upcoming(ctx.fid, { horizonDays: 60, lookbackDays: 400 });

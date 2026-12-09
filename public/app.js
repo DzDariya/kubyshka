@@ -5,7 +5,7 @@
 
 /* ===================== вспомогательное ===================== */
 
-const state = { boot: null, actor: null, me: null, revealed: false, icons: [] };
+const state = { boot: null, actor: null, me: null, revealed: false, icons: [], walletEditId: null };
 
 const TOKEN_KEY = 'session_token';
 
@@ -192,6 +192,10 @@ function toast(msg, kind = 'ok') {
 }
 
 async function api(path, { method = 'GET', body, auth = true } = {}) {
+  // Любая запись (не GET) меняет данные на сервере: кэш bootstrap устаревает,
+  // и следующий loadBoot() подтянет свежие кошельки/остатки. Иначе, например,
+  // только что созданный кошелёк не появится в форме оплаты до перезагрузки.
+  if (method !== 'GET') state.boot = null;
   const headers = { 'content-type': 'application/json' };
   const token = authToken();
   if (auth && token) headers['Authorization'] = `Bearer ${token}`;
@@ -524,7 +528,9 @@ PAGES.main = async function (app) {
       title: 'Деньги по кошелькам',
       hint: 'всего',
       body: Charts.donut({
-        items: (s.wallets || []).filter((w) => Number(w.total_kopecks) > 0)
+        // только кошельки «в бюджете»: их сумма должна совпадать с центром
+        // «Всего» (кредитные карты вне бюджета сюда не входят)
+        items: (s.wallets || []).filter((w) => w.include_in_budget !== false && Number(w.total_kopecks) > 0)
           .map((w) => ({ label: w.name, value: w.total_kopecks })),
         centerLabel: Charts.shortMoney(s.totals.all_money_kopecks),
       }),
@@ -1215,10 +1221,11 @@ PAGES.wallets = async function (app) {
   ]);
   const isAdmin = currentActor()?.role === 'admin';
 
+  const editId = state.walletEditId;
   const wRows = wallets.map((w) => {
     const acts = [];
     if (isAdmin) {
-      acts.push(`<button class="btn btn-sm" data-act="rename-w" data-id="${w.id}" data-name="${h(w.name)}">Переименовать</button>`);
+      acts.push(`<button class="btn btn-sm" data-act="edit-w" data-id="${w.id}">${editId === w.id ? 'Закрыть' : 'Настроить'}</button>`);
       if (w.archived) acts.push(`<button class="btn btn-sm" data-act="unarchive" data-id="${w.id}">Вернуть</button>`);
       else if (w.total_kopecks === 0) acts.push(`<button class="btn btn-sm" data-act="archive" data-id="${w.id}">В архив</button>`);
       // удаление — только кошелька без операций (иначе потеряется история);
@@ -1228,17 +1235,44 @@ PAGES.wallets = async function (app) {
     const note = w.has_operations
       ? (w.total_kopecks !== 0 ? 'остаток — сначала переведите' : 'есть операции — можно только архивировать')
       : (w.total_kopecks !== 0 ? 'начальный остаток' : '');
-    return `
+    // кредитная карта: лимит банка, потрачено и доступно к трате
+    const limitLine = w.credit_limit_kopecks !== null
+      ? `<div class="w-sub">Лимит ${fmt(w.credit_limit_kopecks)} · потрачено ${fmt(w.credit_limit_spent_kopecks)} · доступно ${fmt(w.available_kopecks)}</div>` : '';
+    const outBadge = !w.include_in_budget ? '<span class="badge">вне бюджета</span>' : '';
+    const row = `
     <tr>
       <td>
-        <div class="w-name">${h(w.name)} ${w.archived ? '<span class="badge">архив</span>' : ''}</div>
+        <div class="w-name">${h(w.name)} ${w.archived ? '<span class="badge">архив</span>' : ''} ${outBadge}</div>
         <div class="w-sub">${h(w.owner_name)} · ${h(w.storage_label)}</div>
+        ${limitLine}
         ${note ? `<div class="w-sub w-note">${note}</div>` : ''}
       </td>
       <td class="num">${fmt(w.available_kopecks)}</td>
       <td class="num">${fmt(w.reserved_kopecks)}</td>
       <td class="num"><b>${fmt(w.total_kopecks)}</b></td>
       <td class="w-acts">${acts.join('')}</td>
+    </tr>`;
+    // открытая панель настройки кошелька (название, лимит, учёт в бюджете)
+    if (editId !== w.id) return row;
+    return row + `
+    <tr class="w-edit-row">
+      <td colspan="5">
+        <form class="w-edit-form" data-id="${w.id}">
+          <div class="form-grid">
+            <div class="field"><label>Название *</label><input name="name" maxlength="100" required value="${h(w.name)}"></div>
+            <div class="field"><label>Лимит карты, ₽</label><input name="limit" inputmode="decimal" placeholder="пусто — без лимита"
+              value="${w.credit_limit_kopecks !== null ? (w.credit_limit_kopecks / 100).toString().replace('.', ',') : ''}">
+              <span class="form-hint">сколько банк разрешил тратить (для кредитной карты). Доступно к трате — текущий остаток.</span></div>
+            <div class="field"><label><input type="checkbox" name="inbudget" ${w.include_in_budget ? 'checked' : ''}> Учитывать остаток в общем бюджете</label>
+              <span class="form-hint">снимите галочку у кредитной карты: её остаток — деньги банка, в «Всего» и «Свободный остаток» он не войдёт; траты с карты считаются как обычно</span></div>
+          </div>
+          <div class="form-error"></div>
+          <div class="form-actions">
+            <button class="btn btn-primary" type="submit">Сохранить</button>
+            <button class="btn" type="button" data-act="edit-w" data-id="${w.id}">Отмена</button>
+          </div>
+        </form>
+      </td>
     </tr>`;
   }).join('');
 
@@ -1292,7 +1326,7 @@ PAGES.wallets = async function (app) {
           <tbody>${wRows}</tbody>
         </table>
         <p class="form-hint">Перевод между кошельками — перемещение: уменьшает источник и увеличивает получателя на ту же сумму. Доходы и расходы при этом не меняются.</p>
-        <p class="form-hint">Кошелёк можно <b>переименовать</b>, <b>архивировать</b> (остаток должен быть нулевым — история сохранится, из списков кошелёк исчезнет) или <b>удалить</b>. Удалить получается только кошелёк, которым не пользовались: на кошельке с операциями осталась история, и стирать её нельзя.</p>
+        <p class="form-hint">Кнопка <b>«Настроить»</b>: переименовать кошелёк, задать <b>лимит кредитной карты</b> (видно лимит, потрачено и доступно) и решить, <b>учитывать ли остаток в общем бюджете</b>. У кошелька «вне бюджета» (кредитная карта) остаток не входит в «Всего» и «Свободный остаток» — это деньги банка, — а траты и оплаты с него считаются как обычно. Кошелёк также можно <b>архивировать</b> (остаток должен быть нулевым — история сохранится) или <b>удалить</b>: удалить получается только кошелёк, которым не пользовались.</p>
       </div>
 
       <div class="card">
@@ -1327,6 +1361,10 @@ PAGES.wallets = async function (app) {
             <div class="field"><label>Название *</label><input name="name" maxlength="100" placeholder="Например: Карта Т-Банк"></div>
             <div class="field"><label>Сумма на кошельке, ₽</label><input name="opening" inputmode="decimal" placeholder="0,00" aria-describedby="wallet-opening-hint">
               <span class="form-hint" id="wallet-opening-hint">сколько денег уже лежит — например, 130&nbsp;000 на кредитной карте. Можно оставить пустым.</span></div>
+            <div class="field"><label>Лимит карты, ₽</label><input name="limit" inputmode="decimal" placeholder="пусто — без лимита" aria-describedby="wallet-limit-hint">
+              <span class="form-hint" id="wallet-limit-hint">для кредитной карты: сколько банк разрешил тратить. Если «Сумма на кошельке» пустая, кошелёк откроется сразу на весь лимит.</span></div>
+            <div class="field"><label><input type="checkbox" name="inbudget" checked> Учитывать остаток в общем бюджете</label>
+              <span class="form-hint">для кредитной карты обычно снимают галочку: остаток — деньги банка, в «Всего» он не войдёт, а траты с карты считаются</span></div>
           </div>
           <div class="form-error" id="wallet-error"></div>
           <div class="form-actions"><button class="btn" type="submit">Добавить кошелёк</button></div>
@@ -1374,13 +1412,20 @@ PAGES.wallets = async function (app) {
       const rawOpening = (f.opening?.value || '').trim();
       const opening = rawOpening ? parseAmount(rawOpening) : 0;
       if (opening === null) { err.textContent = 'Некорректная сумма на кошельке.'; return; }
+      const rawLimit = (f.limit?.value || '').trim();
+      const limit = rawLimit ? parseAmount(rawLimit) : null;
+      if (rawLimit && limit === null) { err.textContent = 'Некорректный лимит карты.'; return; }
       const body = {
         name: f.name.value.trim(),
         storage_type: f.storage_type.value,
         owner_type: owner === 'family' ? 'family' : 'member',
         owner_member_id: owner === 'family' ? null : Number(owner.split(':')[1]),
-        opening_kopecks: opening || 0,
+        include_in_budget: f.inbudget ? f.inbudget.checked : true,
       };
+      // пустое поле «суммы» не шлём вовсе: сервер в этом случае открывает
+      // кошелёк на весь лимит кредитной карты (а не на ноль)
+      if (rawOpening) body.opening_kopecks = opening;
+      if (rawLimit) body.credit_limit_kopecks = limit;
       try {
         await api('/api/wallets', { method: 'POST', body });
         toast(opening ? `Кошелёк добавлен, на нём ${fmt(opening)}` : 'Кошелёк добавлен');
@@ -1388,6 +1433,30 @@ PAGES.wallets = async function (app) {
       } catch (ex) { err.textContent = ex.message; }
     });
   }
+
+  // панель настройки кошелька: название, лимит кредитной карты, учёт в бюджете
+  $$('.w-edit-form', app).forEach((form) => {
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const err = form.querySelector('.form-error');
+      err.textContent = '';
+      const name = form.name.value.trim();
+      if (!name) { err.textContent = 'Название не может быть пустым.'; return; }
+      const rawLimit = (form.limit.value || '').trim();
+      const limit = rawLimit ? parseAmount(rawLimit) : null;
+      if (rawLimit && limit === null) { err.textContent = 'Некорректный лимит карты.'; return; }
+      try {
+        await api(`/api/wallets/${form.dataset.id}`, { method: 'PATCH', body: {
+          name,
+          include_in_budget: form.inbudget.checked,
+          credit_limit_kopecks: limit,
+        } });
+        state.walletEditId = null;
+        toast('Кошелёк изменён');
+        await rerender(PAGES.wallets);
+      } catch (ex) { err.textContent = ex.message; }
+    });
+  });
 
   app.addEventListener('click', async (e) => {
     const btn = e.target.closest('button[data-act]');
@@ -1402,12 +1471,10 @@ PAGES.wallets = async function (app) {
         await api(`/api/wallets/${btn.dataset.id}/archive`, { method: 'POST', body: { archived: false } });
         toast('Кошелёк возвращён из архива');
         await rerender(PAGES.wallets);
-      } else if (btn.dataset.act === 'rename-w') {
-        const name = prompt('Новое название кошелька', btn.dataset.name);
-        if (name === null) return;
-        if (!name.trim()) { toast('Название не может быть пустым', 'error'); return; }
-        await api(`/api/wallets/${btn.dataset.id}`, { method: 'PATCH', body: { name: name.trim() } });
-        toast('Кошелёк переименован');
+      } else if (btn.dataset.act === 'edit-w') {
+        // открыть/закрыть панель настройки: название, лимит карты, учёт в бюджете
+        const id = Number(btn.dataset.id);
+        state.walletEditId = state.walletEditId === id ? null : id;
         await rerender(PAGES.wallets);
       } else if (btn.dataset.act === 'del-w') {
         const w = wallets.find((x) => x.id === Number(btn.dataset.id));

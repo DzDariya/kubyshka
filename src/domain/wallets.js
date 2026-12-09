@@ -30,6 +30,7 @@ function listWallets(familyId, { includeArchived = false, viewer = null } = {}) 
   const balances = walletBalances(familyId);
   return rows.map((r) => {
     const b = balances.get(r.id) || { available: 0, reserved: 0, total: 0 };
+    const limit = r.credit_limit_kopecks ?? null;
     return {
       id: r.id,
       family_id: r.family_id,
@@ -42,6 +43,12 @@ function listWallets(familyId, { includeArchived = false, viewer = null } = {}) 
       storage_label: STORAGE_LABELS[r.storage_type] || r.storage_type,
       archived: !!r.archived,
       has_operations: !!r.has_operations,
+      // участие в общем бюджете: false — остаток не входит в «Всего»/«Свободный
+      // остаток», но операции с кошельком считаются как обычно
+      include_in_budget: r.include_in_budget !== 0,
+      // лимит кредитной карты: доступно = остаток, потрачено = лимит − остаток
+      credit_limit_kopecks: limit,
+      credit_limit_spent_kopecks: limit === null ? null : Math.max(0, limit - b.available),
       available_kopecks: b.available,
       reserved_kopecks: b.reserved,
       total_kopecks: b.total,
@@ -85,6 +92,26 @@ function readOpeningKopecks(value) {
   return value;
 }
 
+/** Лимит кредитной карты: копейки ≥ 0 либо null (лимита нет) */
+function readLimitKopecks(value) {
+  if (value === undefined || value === null || value === '') return null;
+  requireKopecks(value, 'лимит карты', { allowZero: true });
+  return value;
+}
+
+/** Учитывать ли остаток кошелька в общем бюджете (по умолчанию — да) */
+function readBudgetFlag(value) {
+  if (value === undefined || value === null || value === '') return true;
+  if (typeof value !== 'boolean') throw badRequest('Поле «учёт в бюджете» должно быть да/нет.');
+  return value;
+}
+
+/** Кошелёк в том виде, в каком отдаёт GET /api/wallets (с остатком и лимитом) */
+function publicWallet(familyId, walletId) {
+  return listWallets(familyId, { includeArchived: true }).find((x) => x.id === walletId)
+    || getWalletOrThrow(walletId, familyId);
+}
+
 function createWallet(familyId, payload) {
   const db = getDb();
   const name = requireString(payload.name, 'название кошелька', { maxLength: 100 });
@@ -108,27 +135,35 @@ function createWallet(familyId, payload) {
                           AND owner_type = ? AND lower(name) = lower(?)`)
     .get(familyId, ownerMemberId, ownerType, name);
   if (dup) throw badRequest(`Кошелёк «${name}» у этого владельца уже существует. Переименуйте существующий или назовите новый иначе.`);
+  const inBudget = readBudgetFlag(payload.include_in_budget);
+  const limit = readLimitKopecks(payload.credit_limit_kopecks);
+  const openingGiven = payload.opening_kopecks !== undefined && payload.opening_kopecks !== null && payload.opening_kopecks !== '';
   const opening = readOpeningKopecks(payload.opening_kopecks);
+  // Кредитная карта: лимит — это и есть доступная к трате сумма. Если отдельный
+  // «остаток» не указан, кошелёк открывается на весь лимит (потрачено 0).
+  const initial = openingGiven ? opening : (limit ?? 0);
 
   // Кошелёк и его начальный остаток — одной операцией: не должно получиться
   // кошелька без проводки (или проводки без кошелька).
   const walletId = withTransaction((d) => {
-    const res = d.prepare(`INSERT INTO wallets (family_id, owner_type, owner_member_id, kind, name, storage_type)
-                           VALUES (?, ?, ?, ?, ?, ?)`)
-      .run(familyId, ownerType, ownerMemberId, ownerType === 'family' ? 'kubyshka' : 'personal', name, storage);
+    const res = d.prepare(`INSERT INTO wallets (family_id, owner_type, owner_member_id, kind, name, storage_type,
+                                                include_in_budget, credit_limit_kopecks)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(familyId, ownerType, ownerMemberId, ownerType === 'family' ? 'kubyshka' : 'personal', name, storage,
+        inBudget ? 1 : 0, limit);
     const id = Number(res.lastInsertRowid);
-    if (opening > 0) {
+    if (initial > 0) {
       // Начальный остаток: проводка без источника операции (ref_id NULL) —
       // деньги просто есть на кошельке (например, кредитная карта на 130 000 ₽),
       // дохода за ними не стоит.
       postEntries(familyId, { type: 'adjustment', id: null }, [
-        { walletId: id, amountKopecks: opening, opType: 'adjustment', memo: 'Начальный остаток' },
+        { walletId: id, amountKopecks: initial, opType: 'adjustment', memo: 'Начальный остаток' },
       ]);
     }
     return id;
   });
   // отдаём кошелёк в том же виде, что и GET /api/wallets — сразу с остатком
-  return listWallets(familyId).find((x) => x.id === walletId) || getWalletOrThrow(walletId, familyId);
+  return publicWallet(familyId, walletId);
 }
 
 function archiveWallet(walletId, familyId, archived = true) {
@@ -138,16 +173,41 @@ function archiveWallet(walletId, familyId, archived = true) {
     throw badRequest('Нельзя архивировать кошелёк с ненулевым остатком. Сначала переведите или уберите деньги.');
   }
   getDb().prepare('UPDATE wallets SET archived = ? WHERE id = ?').run(archived ? 1 : 0, w.id);
-  return getWalletOrThrow(walletId, familyId);
+  return publicWallet(familyId, walletId);
 }
 
-/** Переименовать кошелёк (название — единственное, что меняется: тип хранения
-    закреплён за кошельком, от него зависят автоматические проводки доходов). */
+/**
+ * Правка кошелька: название, участие в общем бюджете, лимит кредитной карты.
+ * Отправляются только изменяемые поля (PATCH).
+ * Тип хранения и владелец не меняются: от них зависят автоматические
+ * проводки доходов.
+ */
 function updateWallet(walletId, familyId, payload) {
   const w = getWalletOrThrow(walletId, familyId);
-  const name = requireString(payload.name, 'название кошелька', { maxLength: 100 });
-  getDb().prepare('UPDATE wallets SET name = ? WHERE id = ?').run(name, w.id);
-  return getWalletOrThrow(walletId, familyId);
+  const db = getDb();
+  const fields = [];
+  const args = [];
+  if (payload.name !== undefined) {
+    const name = requireString(payload.name, 'название кошелька', { maxLength: 100 });
+    const dup = db.prepare(`SELECT id FROM wallets WHERE family_id = ? AND COALESCE(owner_member_id, 0) = COALESCE(?, 0)
+                            AND owner_type = ? AND lower(name) = lower(?) AND id <> ?`)
+      .get(familyId, w.owner_member_id, w.owner_type, name, w.id);
+    if (dup) throw badRequest(`Кошелёк «${name}» у этого владельца уже существует. Выберите другое название.`);
+    fields.push('name = ?');
+    args.push(name);
+  }
+  if (payload.include_in_budget !== undefined) {
+    fields.push('include_in_budget = ?');
+    args.push(readBudgetFlag(payload.include_in_budget) ? 1 : 0);
+  }
+  if (payload.credit_limit_kopecks !== undefined) {
+    fields.push('credit_limit_kopecks = ?');
+    args.push(readLimitKopecks(payload.credit_limit_kopecks));
+  }
+  if (fields.length === 0) throw badRequest('Нечего менять: укажите название, лимит или учёт в бюджете.');
+  args.push(w.id);
+  db.prepare(`UPDATE wallets SET ${fields.join(', ')} WHERE id = ?`).run(...args);
+  return publicWallet(familyId, walletId);
 }
 
 /**
@@ -192,6 +252,9 @@ function walletSummary(familyId, { viewer = null } = {}) {
   let personalTotal = 0;
   const membersMap = new Map();
   for (const w of wallets) {
+    // Кошелёк вне бюджета (кредитная карта): остаток не входит в итоги
+    // «Всего»/«Свободный остаток», но в списке кошельков он остаётся.
+    if (!w.include_in_budget) continue;
     if (w.owner_type === 'family') {
       kubyshka = {
         available: kubyshka.available + w.available_kopecks,

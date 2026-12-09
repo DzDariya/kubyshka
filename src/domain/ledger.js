@@ -97,8 +97,14 @@ function walletBalances(familyId) {
  */
 function familyTotalMoney(familyId) {
   const db = getDb();
+  // Кошельки с include_in_budget = 0 (кредитная карта) не входят в «Всего»:
+  // это чужие деньги банка. Сами операции с кошельком остаются в расходах,
+  // доходах и аналитике — из общего итога исключается только остаток.
   const row = db
-    .prepare('SELECT COALESCE(SUM(amount_kopecks), 0) AS s FROM ledger_entries WHERE family_id = ?')
+    .prepare(`SELECT COALESCE(SUM(e.amount_kopecks), 0) AS s
+              FROM ledger_entries e
+              LEFT JOIN wallets w ON w.id = e.wallet_id
+              WHERE e.family_id = ? AND COALESCE(w.include_in_budget, 1) = 1`)
     .get(familyId);
   return row.s;
 }
