@@ -1,8 +1,8 @@
 'use strict';
 /** Кошельки: места хранения кубышки и личные кошельки участников. */
-const { getDb } = require('../db');
-const { badRequest, notFound, requireString } = require('./errors');
-const { walletBalances } = require('./ledger');
+const { getDb, withTransaction } = require('../db');
+const { badRequest, notFound, requireString, requireKopecks } = require('./errors');
+const { walletBalances, postEntries } = require('./ledger');
 const { formatRub } = require('../money');
 
 const STORAGE_LABELS = { cash: 'Наличные', card: 'Карта/счёт', other: 'Другое' };
@@ -13,9 +13,13 @@ function listWallets(familyId, { includeArchived = false, viewer = null } = {}) 
   // личный кошелёк; чужие личные кошельки не отдаются вовсе.
   const scope = viewer && viewer.role !== 'admin'
     ? `AND (w.owner_type = 'family' OR w.owner_member_id = ${Number(viewer.id)})` : '';
+  // «Операции кошелька» — проводки с источником (ref_id). Начальный остаток
+  // (op_type 'adjustment', ref_id NULL) операцией не считается: кошелёк с одним
+  // только начальным остатком можно удалить, ничего ценного не стирается.
   const rows = db
     .prepare(`SELECT w.*, m.name AS owner_name,
-                     EXISTS(SELECT 1 FROM ledger_entries le WHERE le.wallet_id = w.id)
+                     EXISTS(SELECT 1 FROM ledger_entries le
+                            WHERE le.wallet_id = w.id AND le.ref_id IS NOT NULL)
                      OR EXISTS(SELECT 1 FROM expenses ex WHERE ex.wallet_id = w.id)
                      OR EXISTS(SELECT 1 FROM transfers t WHERE t.from_wallet_id = w.id OR t.to_wallet_id = w.id)
                      OR EXISTS(SELECT 1 FROM goal_transactions gt WHERE gt.wallet_id = w.id) AS has_operations
@@ -71,6 +75,16 @@ function resolveWallet(familyId, kind, storageType, ownerId = null) {
   return w;
 }
 
+/**
+ * Начальный остаток кошелька при создании: целые копейки ≥ 0.
+ * Пусто/не указан/0 — проводки нет, кошелёк рождается пустым.
+ */
+function readOpeningKopecks(value) {
+  if (value === undefined || value === null || value === '') return 0;
+  requireKopecks(value, 'остаток на кошельке', { allowZero: true });
+  return value;
+}
+
 function createWallet(familyId, payload) {
   const db = getDb();
   const name = requireString(payload.name, 'название кошелька', { maxLength: 100 });
@@ -94,10 +108,27 @@ function createWallet(familyId, payload) {
                           AND owner_type = ? AND lower(name) = lower(?)`)
     .get(familyId, ownerMemberId, ownerType, name);
   if (dup) throw badRequest(`Кошелёк «${name}» у этого владельца уже существует. Переименуйте существующий или назовите новый иначе.`);
-  const res = db.prepare(`INSERT INTO wallets (family_id, owner_type, owner_member_id, kind, name, storage_type)
-                          VALUES (?, ?, ?, ?, ?, ?)`)
-    .run(familyId, ownerType, ownerMemberId, ownerType === 'family' ? 'kubyshka' : 'personal', name, storage);
-  return getWalletOrThrow(Number(res.lastInsertRowid), familyId);
+  const opening = readOpeningKopecks(payload.opening_kopecks);
+
+  // Кошелёк и его начальный остаток — одной операцией: не должно получиться
+  // кошелька без проводки (или проводки без кошелька).
+  const walletId = withTransaction((d) => {
+    const res = d.prepare(`INSERT INTO wallets (family_id, owner_type, owner_member_id, kind, name, storage_type)
+                           VALUES (?, ?, ?, ?, ?, ?)`)
+      .run(familyId, ownerType, ownerMemberId, ownerType === 'family' ? 'kubyshka' : 'personal', name, storage);
+    const id = Number(res.lastInsertRowid);
+    if (opening > 0) {
+      // Начальный остаток: проводка без источника операции (ref_id NULL) —
+      // деньги просто есть на кошельке (например, кредитная карта на 130 000 ₽),
+      // дохода за ними не стоит.
+      postEntries(familyId, { type: 'adjustment', id: null }, [
+        { walletId: id, amountKopecks: opening, opType: 'adjustment', memo: 'Начальный остаток' },
+      ]);
+    }
+    return id;
+  });
+  // отдаём кошелёк в том же виде, что и GET /api/wallets — сразу с остатком
+  return listWallets(familyId).find((x) => x.id === walletId) || getWalletOrThrow(walletId, familyId);
 }
 
 function archiveWallet(walletId, familyId, archived = true) {
@@ -123,27 +154,31 @@ function updateWallet(walletId, familyId, payload) {
  * Удалить кошелёк физически (не архивировать).
  * Допустимо только для кошелька, которым никогда не пользовались: иначе
  * история операций (леджере, расходы, переводы) потерялась бы — для
- * использованного кошелька остаётся архив.
+ * использованного кошелька остаётся архив. Начальный остаток — не операция,
+ * поэтому кошелёк, заведённый с деньгами и больше не тронутый, удалить можно
+ * (остаток исчезает вместе с ним), а вот после реальных операций — только архив.
  */
 function deleteWallet(walletId, familyId) {
   const w = getWalletOrThrow(walletId, familyId);
   const db = getDb();
   const bal = walletBalances(familyId).get(w.id) || { total: 0 };
-  if (bal.total !== 0) {
-    throw badRequest(`Нельзя удалить кошелёк «${w.name}»: на нём ${formatRub(bal.total)}. Сначала переведите деньги на другой кошелёк.`);
-  }
   const used = db.prepare(`SELECT
-      (SELECT COUNT(*) FROM ledger_entries WHERE wallet_id = ?)
+      (SELECT COUNT(*) FROM ledger_entries WHERE wallet_id = ? AND ref_id IS NOT NULL)
     + (SELECT COUNT(*) FROM expenses WHERE wallet_id = ?)
     + (SELECT COUNT(*) FROM transfers WHERE from_wallet_id = ? OR to_wallet_id = ?)
     + (SELECT COUNT(*) FROM goal_transactions WHERE wallet_id = ?) AS c`)
     .get(w.id, w.id, w.id, w.id, w.id).c;
   if (used > 0) {
+    if (bal.total !== 0) {
+      throw badRequest(`Нельзя удалить кошелёк «${w.name}»: на нём ${formatRub(bal.total)}. Сначала переведите деньги на другой кошелёк.`);
+    }
     throw badRequest(
       `Кошелёк «${w.name}» уже использовался в операциях — удалить его нельзя, чтобы не потерять историю. ` +
       'Вместо этого архивируйте: история останется, а кошелёк исчезнет из списков.'
     );
   }
+  // Пустой кошелёк либо только с начальным остатком (проводок с источником нет):
+  // удаляется целиком, начальный остаток исчезает вместе с ним.
   // obligations.wallet_id — ON DELETE SET NULL (ссылка просто обнуляется)
   db.prepare('DELETE FROM wallets WHERE id = ? AND family_id = ?').run(w.id, familyId);
   return { deleted: true, id: w.id };

@@ -203,6 +203,22 @@ test('кошельки через API: админ добавляет/переи�
   assert.equal(del.status, 200);
   assert.equal(del.body.deleted, true);
 
+  // создание с начальным остатком: деньги на кошельке сразу
+  const rich = await req('POST', '/api/wallets', {
+    name: 'Дарья, кредитная карта', owner_type: 'member', owner_member_id: dar.id,
+    storage_type: 'card', opening_kopecks: 13000000,
+  }, admin);
+  assert.equal(rich.status, 201);
+  assert.equal(rich.body.available_kopecks, 13000000, '130 000,00 ₽ уже на кошельке');
+  assert.equal(rich.body.has_operations, false, 'начальный остаток — не операция');
+  const badOpening = await req('POST', '/api/wallets', {
+    name: 'Плохой', owner_type: 'family', storage_type: 'cash', opening_kopecks: -5,
+  }, admin);
+  assert.equal(badOpening.status, 400);
+  // операций нет — кошелёк с начальным остатком удаляется
+  const delRich = await req('DELETE', `/api/wallets/${rich.body.id}`, null, admin);
+  assert.equal(delRich.status, 200);
+
   // кошелёк с операциями (кубышка) удалить нельзя — 400, остаётся архив
   const walletsR = await req('GET', '/api/wallets', null, admin);
   const kubCash = walletsR.body.find((w) => w.owner_type === 'family' && w.storage_type === 'cash');

@@ -244,6 +244,18 @@ tfoot th { font-weight: 600; color: var(--text); border-top: 1px solid var(--bor
 tbody tr { transition: background-color 0.2s ease; }
 tr.row-click:hover { background: var(--accent-soft); cursor: pointer; }
 
+/* ---------- таблица кошельков (компактная) ----------
+   Карточка «Остатки по кошелькам» занимает половину ширины экрана, поэтому
+   колонки ужаты, а владелец/хранение живут под названием кошелька: таблица
+   целиком помещается в карточку и не обрезается по горизонтали. */
+.table-wallets { font-size: 12.5px; }
+.table-wallets th, .table-wallets td { padding: 6px 5px; }
+.table-wallets .w-name { font-weight: 500; overflow-wrap: anywhere; }
+.table-wallets .w-sub { color: var(--muted); font-size: 11.5px; line-height: 1.35; overflow-wrap: anywhere; }
+.table-wallets .w-note { color: var(--warn); }
+.table-wallets .w-acts { display: flex; flex-wrap: wrap; gap: 4px; align-items: flex-start; justify-content: flex-end; }
+.table-wallets .w-acts .btn { white-space: nowrap; }
+
 /* ---------- значки и цвета категорий ---------- */
 
 .cat-chip {

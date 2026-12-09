@@ -650,6 +650,59 @@ test('доход с явным выбором кошелька: деньги у�
   }), /не кубышка/);
 });
 
+test('начальный остаток: кошелёк заводится с деньгами и удаляется, пока не тронут', () => {
+  const before = familyTotalMoney(ctx.fid);
+  const credit = wallets.createWallet(ctx.fid, {
+    name: 'Дарья, кредитная карта', owner_type: 'member', owner_member_id: ctx.dar.id,
+    storage_type: 'card', opening_kopecks: 13000000,
+  });
+  const w = wallets.listWallets(ctx.fid).find((x) => x.id === credit.id);
+  assert.equal(w.available_kopecks, 13000000, '130 000,00 ₽ сразу на кошельке');
+  assert.equal(w.total_kopecks, 13000000);
+  assert.equal(w.has_operations, false, 'начальный остаток — не операция кошелька');
+  assert.equal(familyTotalMoney(ctx.fid), before + 13000000, 'деньги вошли в общий итог семьи');
+
+  // проводка одна, без источника операции (ref_id NULL) и с пояснением
+  const entries = getDb().prepare('SELECT * FROM ledger_entries WHERE wallet_id = ?').all(credit.id);
+  assert.equal(entries.length, 1, 'ровно одна проводка');
+  assert.equal(entries[0].op_type, 'adjustment');
+  assert.equal(entries[0].ref_id, null);
+  assert.equal(entries[0].amount_kopecks, 13000000);
+
+  // пустое поле — кошелёк рождается пустым, проводки нет
+  const empty = wallets.createWallet(ctx.fid, {
+    name: 'Саша, наличные дома', owner_type: 'member', owner_member_id: ctx.sas.id, storage_type: 'cash',
+  });
+  assert.equal(wallets.listWallets(ctx.fid).find((x) => x.id === empty.id).available_kopecks, 0);
+  assert.equal(familyTotalMoney(ctx.fid), before + 13000000, 'пустой кошелёк денег не добавил');
+
+  // некорректная сумма — отказ до создания кошелька
+  assert.throws(() => wallets.createWallet(ctx.fid, {
+    name: 'Плохой', owner_type: 'family', storage_type: 'cash', opening_kopecks: -100,
+  }), /остаток на кошельке/);
+  assert.throws(() => wallets.createWallet(ctx.fid, {
+    name: 'Плохой2', owner_type: 'family', storage_type: 'cash', opening_kopecks: 12.5,
+  }), /остаток на кошельке/);
+  assert.ok(!wallets.listWallets(ctx.fid, { includeArchived: true }).some((x) => x.name === 'Плохой'),
+    'кошелёк с ошибочной суммой не создался');
+
+  // удалить можно: операций нет, остаток исчезает вместе с кошельком
+  const del = wallets.deleteWallet(credit.id, ctx.fid);
+  assert.equal(del.deleted, true);
+  assert.equal(familyTotalMoney(ctx.fid), before, 'общая сумма вернулась к исходной');
+  assert.ok(!wallets.listWallets(ctx.fid, { includeArchived: true }).some((x) => x.id === credit.id));
+
+  // а после реальной операции — правило прежнее: сначала убрать деньги,
+  // а опустошённый с историей — только в архив
+  income(ctx.dar.id, 50000, 'card', { kept: 50000, family: 0 });
+  const used = wallets.listWallets(ctx.fid).find((x) => x.owner_member_id === ctx.dar.id && x.storage_type === 'card');
+  assert.throws(() => wallets.deleteWallet(used.id, ctx.fid), /Нельзя удалить кошелёк/, 'на кошельке деньги');
+  transfers.createTransfer(ctx.fid, {
+    from_wallet_id: used.id, to_wallet_id: ctx.kubCash.id, amount_kopecks: 50000, transferred_at: ctx.today,
+  });
+  assert.throws(() => wallets.deleteWallet(used.id, ctx.fid), /удалить его нельзя/, 'пустой, но с историей — только архив');
+});
+
 /* ============ Оплата обязательств с выбором кошелька ============ */
 test('Е5: оплата с личного кошелька — личный расход владельца, кубышка не тронута', () => {
   income(ctx.dar.id, 1000000, 'card', { kept: 600000, family: 400000 });

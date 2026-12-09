@@ -69,7 +69,7 @@
 | POST | `/api/expected-incomes/:id/receive` | «Внести» → создаёт настоящий доход, статус `received` |
 | GET/POST/PATCH/DELETE | `/api/expenses`, `/api/expenses/:id` | расходы (`scope`: family — только из кубышки, personal — только свой кошелёк) |
 | GET/POST/PATCH/DELETE | `/api/transfers`, `/api/transfers/:id` | переводы (не доход и не расход) |
-| GET/POST/PATCH/DELETE | `/api/wallets`, `/api/wallets/:id` | кошельки: остатки `{available, reserved, total}`, `has_operations`; создание/переименование/удаление — только admin. Удалить можно только пустой неиспользованный кошелёк (иначе 400 — остаётся архив) |
+| GET/POST/PATCH/DELETE | `/api/wallets`, `/api/wallets/:id` | кошельки: остатки `{available, reserved, total}`, `has_operations`; создание/переименование/удаление — только admin. В POST: `name`, `owner_type` (`family`/`member`), `owner_member_id?`, `storage_type` (`cash`/`card`/`other`), `opening_kopecks?` — **начальный остаток** (целые копейки ≥ 0, 0/не указан — кошелёк пустой). Удалить можно только кошелёк без операций: пустой либо с одним начальным остатком (он исчезает вместе с кошельком); после операций — 400, остаётся архив |
 | POST | `/api/wallets/:id/archive` | архивировать/вернуть кошелёк (остаток должен быть нулевым) |
 | GET/POST/PATCH/DELETE | `/api/goals`, `/api/goals/:id/history` | цели и история операций |
 | POST | `/api/goals/:id/{reserve,return,usage}` | резерв/возврат/целевое использование |

@@ -1221,20 +1221,24 @@ PAGES.wallets = async function (app) {
       acts.push(`<button class="btn btn-sm" data-act="rename-w" data-id="${w.id}" data-name="${h(w.name)}">Переименовать</button>`);
       if (w.archived) acts.push(`<button class="btn btn-sm" data-act="unarchive" data-id="${w.id}">Вернуть</button>`);
       else if (w.total_kopecks === 0) acts.push(`<button class="btn btn-sm" data-act="archive" data-id="${w.id}">В архив</button>`);
-      // удаление — только кошелька без операций (иначе потеряется история)
+      // удаление — только кошелька без операций (иначе потеряется история);
+      // начальный остаток операцией не считается, его удаляет вместе с собой
       if (!w.has_operations) acts.push(`<button class="btn btn-sm btn-danger" data-act="del-w" data-id="${w.id}">Удалить</button>`);
     }
-    const note = w.total_kopecks !== 0 ? 'остаток — сначала переведите'
-      : (w.has_operations ? 'есть операции — можно только архивировать' : '');
+    const note = w.has_operations
+      ? (w.total_kopecks !== 0 ? 'остаток — сначала переведите' : 'есть операции — можно только архивировать')
+      : (w.total_kopecks !== 0 ? 'начальный остаток' : '');
     return `
     <tr>
-      <td>${h(w.name)} ${w.archived ? '<span class="badge">архив</span>' : ''}</td>
-      <td>${h(w.owner_name)}</td>
-      <td>${h(w.storage_label)}</td>
+      <td>
+        <div class="w-name">${h(w.name)} ${w.archived ? '<span class="badge">архив</span>' : ''}</div>
+        <div class="w-sub">${h(w.owner_name)} · ${h(w.storage_label)}</div>
+        ${note ? `<div class="w-sub w-note">${note}</div>` : ''}
+      </td>
       <td class="num">${fmt(w.available_kopecks)}</td>
       <td class="num">${fmt(w.reserved_kopecks)}</td>
       <td class="num"><b>${fmt(w.total_kopecks)}</b></td>
-      <td>${note ? `<span class="form-hint">${note}</span>` : ''}${acts.length ? `<div>${acts.join(' ')}</div>` : ''}</td>
+      <td class="w-acts">${acts.join('')}</td>
     </tr>`;
   }).join('');
 
@@ -1283,8 +1287,8 @@ PAGES.wallets = async function (app) {
     <div class="grid grid-2">
       <div class="card">
         <h2 style="margin-top:0">Остатки по кошелькам</h2>
-        <table>
-          <thead><tr><th>Кошелёк</th><th>Владелец</th><th>Хранение</th><th class="num">Доступно</th><th class="num">Резерв</th><th class="num">Итого</th><th></th></tr></thead>
+        <table class="table-wallets">
+          <thead><tr><th>Кошелёк</th><th class="num">Доступно</th><th class="num">Резерв</th><th class="num">Итого</th><th></th></tr></thead>
           <tbody>${wRows}</tbody>
         </table>
         <p class="form-hint">Перевод между кошельками — перемещение: уменьшает источник и увеличивает получателя на ту же сумму. Доходы и расходы при этом не меняются.</p>
@@ -1321,6 +1325,8 @@ PAGES.wallets = async function (app) {
                 <option value="other">Другое</option>
               </select></div>
             <div class="field"><label>Название *</label><input name="name" maxlength="100" placeholder="Например: Карта Т-Банк"></div>
+            <div class="field"><label>Сумма на кошельке, ₽</label><input name="opening" inputmode="decimal" placeholder="0,00" aria-describedby="wallet-opening-hint">
+              <span class="form-hint" id="wallet-opening-hint">сколько денег уже лежит — например, 130&nbsp;000 на кредитной карте. Можно оставить пустым.</span></div>
           </div>
           <div class="form-error" id="wallet-error"></div>
           <div class="form-actions"><button class="btn" type="submit">Добавить кошелёк</button></div>
@@ -1365,15 +1371,19 @@ PAGES.wallets = async function (app) {
       const err = $('#wallet-error');
       err.textContent = '';
       const owner = f.owner.value;
+      const rawOpening = (f.opening?.value || '').trim();
+      const opening = rawOpening ? parseAmount(rawOpening) : 0;
+      if (opening === null) { err.textContent = 'Некорректная сумма на кошельке.'; return; }
       const body = {
         name: f.name.value.trim(),
         storage_type: f.storage_type.value,
         owner_type: owner === 'family' ? 'family' : 'member',
         owner_member_id: owner === 'family' ? null : Number(owner.split(':')[1]),
+        opening_kopecks: opening || 0,
       };
       try {
         await api('/api/wallets', { method: 'POST', body });
-        toast('Кошелёк добавлен');
+        toast(opening ? `Кошелёк добавлен, на нём ${fmt(opening)}` : 'Кошелёк добавлен');
         await rerender(PAGES.wallets);
       } catch (ex) { err.textContent = ex.message; }
     });
@@ -1400,7 +1410,11 @@ PAGES.wallets = async function (app) {
         toast('Кошелёк переименован');
         await rerender(PAGES.wallets);
       } else if (btn.dataset.act === 'del-w') {
-        if (!confirm('Удалить кошелёк? Он пуст и операций в нём нет — удаляется без возможности вернуть.')) return;
+        const w = wallets.find((x) => x.id === Number(btn.dataset.id));
+        const ask = w && w.total_kopecks !== 0
+          ? `Удалить кошелёк «${w.name}»? Операций в нём не было — на нём только начальный остаток ${fmt(w.total_kopecks)}, он исчезнет вместе с кошельком.`
+          : 'Удалить кошелёк? Он пуст и операций в нём нет — удаляется без возможности вернуть.';
+        if (!confirm(ask)) return;
         await api(`/api/wallets/${btn.dataset.id}`, { method: 'DELETE' });
         toast('Кошелёк удалён');
         await rerender(PAGES.wallets);

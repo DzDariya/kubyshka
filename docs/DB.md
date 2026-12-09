@@ -18,7 +18,7 @@
 |---|---|---|
 | `families` | семейное пространство (модель допускает несколько семей) | `name` |
 | `members` | участники | `name`, `role` (admin/member), `archived`, `display_name`, `avatar_kind` (initials/upload/multi), `avatar_file`, `multi_avatar`, `accent_color`, `pin_hash`/`pin_salt` (scrypt), `hide_balance` (0/1, персональная маска сумм), `telegram_id`/`telegram_linked_at` (дополнительная идентификация, не устройство) |
-| `wallets` | кошельки: `owner_type='family'` — кубышка, `'member'` — личный | `kind` (kubyshka/personal), `storage_type` (cash/card/other), `archived`. У одного владельца может быть несколько кошельков одного `storage_type` (дебетовая и кредитная карта) — уникально только `name` у владельца. Физическое удаление (`DELETE /api/wallets/:id`) — только если кошелёк пуст и в нём нет операций: `ledger_entries.wallet_id` — `ON DELETE CASCADE`, стёрла бы историю |
+| `wallets` | кошельки: `owner_type='family'` — кубышка, `'member'` — личный | `kind` (kubyshka/personal), `storage_type` (cash/card/other), `archived`. У одного владельца может быть несколько кошельков одного `storage_type` (дебетовая и кредитная карта) — уникально только `name` у владельца. При создании возможен начальный остаток (`opening_kopecks` → проводка `adjustment`). Физическое удаление (`DELETE /api/wallets/:id`) — только если кошелёк без операций: пуст или в нём лишь начальный остаток; `ledger_entries.wallet_id` — `ON DELETE CASCADE`, поэтому стёрла бы историю |
 | `income_sources` | источники доходов (справочник) | `name` UNIQUE, `icon` (ключ галереи), `color` |
 | `categories` | категории расходов (справочник) | `name` UNIQUE, `icon`, `color`, `enabled` |
 | `settings` | настройки семьи key/value (`horizon_days`, `free_balance_threshold_kopecks` — порог свободного остатка, `budget_warn_percent` — порог бюджета, %) | PK (family_id, key) |
@@ -48,7 +48,7 @@
 | `bucket` | `available` (свободно) / `reserved` (зарезервировано на цель) |
 | `goal_id` | для проводок резервов целей |
 | `op_type` | income, expense, transfer_out, transfer_in, goal_reserve, goal_return, goal_usage, adjustment |
-| `ref_type`, `ref_id` | ссылка на операцию-источник (income/expense/transfer/goal_transaction) |
+| `ref_type`, `ref_id` | ссылка на операцию-источник (income/expense/transfer/goal_transaction); у **начального остатка кошелька** — `op_type='adjustment'`, `ref_id NULL`: источника операции нет, деньги просто есть на кошельке. «Операции кошелька» (важно для удаления) — только проводки с непустым `ref_id` |
 
 Остатки не хранятся: `SUM(amount)` по кошельку и корзине. Общая сумма
 семьи — `SUM` по всем проводкам всех корзин. Удаление операции = удаление
