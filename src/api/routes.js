@@ -330,6 +330,8 @@ router.get('/incomes', (req, res) => res.json(incomes.listIncomes(familyId(), { 
 router.post('/incomes', (req, res) => {
   actorId(req);
   assertOwnOrAdmin(req, req.body.member_id, 'личные доходы');
+  assertWalletAccess(req, req.body.kept_wallet_id);
+  assertWalletAccess(req, req.body.family_wallet_id);
   const fid = familyId();
   const rid = req.body.request_id;
   const existed = existingByRequestId('incomes', rid);
@@ -341,6 +343,8 @@ router.post('/incomes/:id/distribute', (req, res) => {
   actorId(req);
   const fid = familyId();
   assertOperationAccess(req, incomes.getIncome(fid, Number(req.params.id)), { scopeKey: null });
+  assertWalletAccess(req, req.body.kept_wallet_id);
+  assertWalletAccess(req, req.body.family_wallet_id);
   res.json(incomes.distributeIncome(fid, Number(req.params.id), req.body));
 });
 
@@ -348,6 +352,8 @@ router.patch('/incomes/:id', (req, res) => {
   actorId(req);
   const fid = familyId();
   assertOperationAccess(req, incomes.getIncome(fid, Number(req.params.id)), { scopeKey: null });
+  assertWalletAccess(req, req.body.kept_wallet_id);
+  assertWalletAccess(req, req.body.family_wallet_id);
   res.json(incomes.updateIncome(fid, Number(req.params.id), req.body));
 });
 
@@ -440,6 +446,14 @@ router.post('/wallets/:id/archive', (req, res) => {
   requireAdminActor(req);
   res.json(wallets.archiveWallet(Number(req.params.id), familyId(), req.body.archived !== false));
 });
+router.patch('/wallets/:id', (req, res) => {
+  requireAdminActor(req);
+  res.json(wallets.updateWallet(Number(req.params.id), familyId(), req.body));
+});
+router.delete('/wallets/:id', (req, res) => {
+  requireAdminActor(req);
+  res.json(wallets.deleteWallet(Number(req.params.id), familyId()));
+});
 
 /* ---------- цели ---------- */
 
@@ -509,6 +523,8 @@ router.delete('/obligations/:id', (req, res) => {
 
 router.post('/obligation-periods/:id/pay', (req, res) => {
   actorId(req);
+  assertWalletAccess(req, req.body.wallet_id);
+  assertWalletAccess(req, req.body.to_wallet_id);
   res.json(obligations.markPaid(familyId(), Number(req.params.id), req.body, req.body.request_id || null));
 });
 router.post('/obligation-periods/:id/check', (req, res) => {

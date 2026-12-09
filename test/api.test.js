@@ -167,6 +167,49 @@ test('POST /api/transfers и проверка остатка', async () => {
   assert.equal(sum.body.totals.all_money_kopecks, 2000000);
 });
 
+test('кошельки через API: админ добавляет/переименовывает/удаляет, не-админ — 403', async () => {
+  const membersR = await req('GET', '/api/members', null, null);
+  const dar = membersR.body.find((m) => m.name === 'Дарья');
+
+  // не-админ не управляет кошельками семьи
+  const denied = await req('POST', '/api/wallets', {
+    name: 'Чужой', owner_type: 'member', owner_member_id: dar.id, storage_type: 'cash',
+  }, member);
+  assert.equal(denied.status, 403);
+
+  // админ добавляет Дарье вторую карту (кредитную)
+  const created = await req('POST', '/api/wallets', {
+    name: 'Дарья, кредитная карта', owner_type: 'member', owner_member_id: dar.id, storage_type: 'card',
+  }, admin);
+  assert.equal(created.status, 201);
+  assert.equal(created.body.owner_member_id, dar.id);
+  assert.equal(created.body.name, 'Дарья, кредитная карта');
+
+  // одинаковое название у того же владельца — 400
+  const dup = await req('POST', '/api/wallets', {
+    name: 'Дарья, кредитная карта', owner_type: 'member', owner_member_id: dar.id, storage_type: 'cash',
+  }, admin);
+  assert.equal(dup.status, 400);
+
+  // переименование
+  const renamed = await req('PATCH', `/api/wallets/${created.body.id}`, { name: 'Кредитка Дарьи' }, admin);
+  assert.equal(renamed.status, 200);
+  assert.equal(renamed.body.name, 'Кредитка Дарьи');
+  const deniedRename = await req('PATCH', `/api/wallets/${created.body.id}`, { name: 'X' }, member);
+  assert.equal(deniedRename.status, 403);
+
+  // пустой неиспользованный кошелёк удаляется
+  const del = await req('DELETE', `/api/wallets/${created.body.id}`, null, admin);
+  assert.equal(del.status, 200);
+  assert.equal(del.body.deleted, true);
+
+  // кошелёк с операциями (кубышка) удалить нельзя — 400, остаётся архив
+  const walletsR = await req('GET', '/api/wallets', null, admin);
+  const kubCash = walletsR.body.find((w) => w.owner_type === 'family' && w.storage_type === 'cash');
+  const used = await req('DELETE', `/api/wallets/${kubCash.id}`, null, admin);
+  assert.equal(used.status, 400);
+});
+
 test('настройки: не-админ не может изменить горизонт планирования', async () => {
   const denied = await req('PATCH', '/api/settings', { horizon_days: 45 }, member);
   assert.equal(denied.status, 403);

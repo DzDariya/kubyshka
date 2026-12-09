@@ -5,7 +5,8 @@
  * - Периоды генерируются лениво (ensurePeriods), статусы: pending / paid / checked / skipped;
  *   «просрочено» выводится как pending с прошедшей датой.
  * - «Оплата» создаёт ровно ОДНУ фактическую операцию и связывает её с периодом:
- *   pay_kind='expense'  → семейный расход из кошелька кубышки;
+ *   pay_kind='expense'  → расход с выбранного кошелька: кубышка — семейный
+ *                         расход, личный кошелёк — личный расход владельца;
  *   pay_kind='transfer' → перевод с кубышки на личный кошелёк ответственного
  *                         (например, пополнение транспортной карты Саши).
  * - Повторное нажатие «оплачено» не создаёт дубликат (идемпотентность).
@@ -373,7 +374,8 @@ function upcoming(familyId, { horizonDays = 30, lookbackDays = 62 } = {}) {
   const from = addDaysISO(today, -lookbackDays);
   const to = addDaysISO(today, horizonDays);
   const rows = db.prepare(`SELECT p.*, o.name, o.action, o.pay_kind, o.planned_amount_kopecks,
-                                  o.category_id, o.responsible_member_id, o.remind_before_days, o.due_day, o.period_type
+                                  o.category_id, o.responsible_member_id, o.remind_before_days, o.due_day,
+                                  o.period_type, o.wallet_id AS ob_wallet_id
                            FROM obligation_periods p
                            JOIN obligations o ON o.id = p.obligation_id
                            WHERE p.family_id = ? AND o.active = 1 AND p.status = 'pending'
@@ -394,7 +396,9 @@ function upcoming(familyId, { horizonDays = 30, lookbackDays = 62 } = {}) {
       action_label: p.action === 'pay' ? 'Оплатить' : 'Проверить',
       pay_kind: p.pay_kind,
       planned_amount_kopecks: p.planned_amount_kopecks,
+      wallet_id: p.ob_wallet_id,
       category_name: p.category_id ? names.categories.get(p.category_id) || null : null,
+      responsible_member_id: p.responsible_member_id,
       responsible_name: p.responsible_member_id ? names.members.get(p.responsible_member_id) || null : null,
       remind_before_days: p.remind_before_days,
       days_left: daysBetweenISO(today, p.due_date),
@@ -408,7 +412,9 @@ function history(familyId, { from, to, limit = 200 } = {}) {
   const db = getDb();
   const today = todayISO();
   const fromISO = from || addDaysISO(today, -366);
-  const toISO = to || today;
+  // Окно истории: не только прошлое — период, оплаченный заранее (срок завтра
+  // и позже), обязан быть виден сразу, иначе «оплачено» исчезает из интерфейса.
+  const toISO = to || addDaysISO(today, 62);
   const rows = db.prepare(`SELECT p.*, o.name, o.action, o.pay_kind, o.responsible_member_id, o.category_id
                            FROM obligation_periods p
                            JOIN obligations o ON o.id = p.obligation_id
@@ -478,7 +484,18 @@ function markPaid(familyId, periodId, payload = {}, requestId = null) {
             || (() => { throw badRequest('Кошелёк обязательства не найден.'); })())
           : db.prepare(`SELECT * FROM wallets WHERE family_id = ? AND owner_type = 'family' AND archived = 0 ORDER BY id LIMIT 1`).get(familyId));
       if (!source) throw badRequest('Нет кошелька-источника для перевода.');
-      const target = resolveWallet(familyId, 'personal', ob.transfer_storage, ob.responsible_member_id);
+      let target;
+      if (payload.to_wallet_id) {
+        // явный выбор кошелька получателя (например, кредитная карта ответственного)
+        target = db.prepare('SELECT * FROM wallets WHERE id = ? AND family_id = ? AND archived = 0')
+          .get(payload.to_wallet_id, familyId);
+        if (!target) throw badRequest('Кошелёк получателя не найден или архивирован.');
+        if (target.owner_type !== 'member' || target.owner_member_id !== ob.responsible_member_id) {
+          throw badRequest(`Кошелёк «${target.name}» не личный кошелёк ответственного.`);
+        }
+      } else {
+        target = resolveWallet(familyId, 'personal', ob.transfer_storage, ob.responsible_member_id);
+      }
       const t = createTransfer(familyId, {
         from_wallet_id: source.id,
         to_wallet_id: target.id,
@@ -492,17 +509,25 @@ function markPaid(familyId, periodId, payload = {}, requestId = null) {
       let wallet = walletId
         ? db.prepare('SELECT * FROM wallets WHERE id = ? AND family_id = ? AND archived = 0').get(walletId, familyId)
         : db.prepare(`SELECT * FROM wallets WHERE family_id = ? AND owner_type = 'family' AND archived = 0 ORDER BY id LIMIT 1`).get(familyId);
-      if (!wallet) throw badRequest('Нет кошелька кубышки для оплаты. Укажите кошелёк в обязательстве.');
+      if (!wallet) throw badRequest('Нет кошелька для оплаты. Укажите кошелёк в обязательстве или выберите его в форме оплаты.');
+      // Кошелёк кубышки → семейный расход; личный кошелёк → личный расход
+      // владельца (деньги списываются с его карты/наличных), ТЗ п.5–7.
+      const personal = wallet.owner_type === 'member';
+      const memberId = personal
+        ? wallet.owner_member_id
+        : (ob.responsible_member_id
+          || db.prepare('SELECT id FROM members WHERE family_id = ? AND archived = 0 ORDER BY id LIMIT 1').get(familyId).id);
       const exp = createExpense(familyId, {
-        scope: 'family',
-        member_id: ob.responsible_member_id
-          || db.prepare('SELECT id FROM members WHERE family_id = ? AND archived = 0 ORDER BY id LIMIT 1').get(familyId).id,
+        scope: personal ? 'personal' : 'family',
+        member_id: memberId,
         wallet_id: wallet.id,
         category_id: ob.category_id,
         amount_kopecks: amount,
         spent_at: spentAt,
         purpose: ob.name,
-        comment: payload.comment ?? `Оплата обязательства: ${ob.name}`,
+        comment: payload.comment ?? (personal
+          ? `Оплата обязательства: ${ob.name} — со личного кошелька «${wallet.name}»`
+          : `Оплата обязательства: ${ob.name}`),
       }, requestId);
       expenseId = exp.id;
       db.prepare('UPDATE expenses SET obligation_period_id = ? WHERE id = ?').run(p.id, exp.id);

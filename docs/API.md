@@ -41,7 +41,9 @@
 ## Права (проверяются на сервере при каждом запросе)
 
 - **admin** (Дарья): всё, включая `/api/settings`, `/api/family`,
-  справочники, `/api/activity`, полную аналитику и все участники.
+  справочники, `/api/activity`, полную аналитику и все участники;
+  управление кошельками семьи (создание, переименование, архив,
+  удаление).
 - **member** (Александр, Саша): своя «кубышка» (семейные кошельки,
   доходы, расходы, платежи, цели, аналитика) + строго свои личные
   кошельки/доходы/расходы. Чужие личные данные отфильтровываются в SQL
@@ -61,18 +63,18 @@
 | Методы | Путь | Назначение |
 |---|---|---|
 | GET | `/api/bootstrap` | всё для старта SPA: семья, участники (с `hide_balance`), настройки, кошельки, справочники |
-| GET/POST/PATCH/DELETE | `/api/incomes`, `/api/incomes/:id` | доходы (`amount_kopecks`, `kept_kopecks`, `family_kopecks`, `received_at`, `storage_type`) |
+| GET/POST/PATCH/DELETE | `/api/incomes`, `/api/incomes/:id` | доходы (`amount_kopecks`, `kept_kopecks`, `family_kopecks`, `received_at`, `storage_type`, `kept_wallet_id?`, `family_wallet_id?` — явный кошелёк распределения, `null`/не указан — «по способу получения») |
 | POST | `/api/incomes/:id/distribute` | распределить «себе / в кубышку» |
 | GET/POST/PATCH/DELETE | `/api/expected-incomes`, `/api/expected-incomes/:id` | ожидаемые поступления: `{title, amount_kopecks?, expected_date, status}` |
 | POST | `/api/expected-incomes/:id/receive` | «Внести» → создаёт настоящий доход, статус `received` |
 | GET/POST/PATCH/DELETE | `/api/expenses`, `/api/expenses/:id` | расходы (`scope`: family — только из кубышки, personal — только свой кошелёк) |
 | GET/POST/PATCH/DELETE | `/api/transfers`, `/api/transfers/:id` | переводы (не доход и не расход) |
-| GET/POST | `/api/wallets` | остатки `{available, reserved, total}` по кошелькам |
-| POST | `/api/wallets/:id/archive` | архивировать кошелёк |
+| GET/POST/PATCH/DELETE | `/api/wallets`, `/api/wallets/:id` | кошельки: остатки `{available, reserved, total}`, `has_operations`; создание/переименование/удаление — только admin. Удалить можно только пустой неиспользованный кошелёк (иначе 400 — остаётся архив) |
+| POST | `/api/wallets/:id/archive` | архивировать/вернуть кошелёк (остаток должен быть нулевым) |
 | GET/POST/PATCH/DELETE | `/api/goals`, `/api/goals/:id/history` | цели и история операций |
 | POST | `/api/goals/:id/{reserve,return,usage}` | резерв/возврат/целевое использование |
-| GET/POST/PATCH/DELETE | `/api/obligations`, `/api/obligations/upcoming`, `/api/obligations/history` | регулярные платежи и периоды |
-| POST | `/api/obligation-periods/:id/{pay,check,skip,undo}` | оплата (идемпотентно, одна операция), проверка, пропуск, отмена |
+| GET/POST/PATCH/DELETE | `/api/obligations`, `/api/obligations/upcoming`, `/api/obligations/history` | регулярные платежи и периоды (`upcoming` отдаёт `wallet_id`, `responsible_member_id`, `pay_kind`) |
+| POST | `/api/obligation-periods/:id/{pay,check,skip,undo}` | оплата (идемпотентно, одна операция): `{amount_kopecks?, wallet_id?, to_wallet_id? (для перевода), spent_at?, comment?, request_id?}` — оплата с **личного** кошелька создаёт личный расход владельца, с кубышки — семейный; проверка, пропуск, отмена |
 | GET/POST/PATCH/DELETE | `/api/reminders`, `/api/reminders/:id/{done,postpone}` | напоминания |
 | GET | `/api/summary` | сводка главной (`free_balance`: всего − резервы − обязательства − план на месяц, `free_balance_threshold_kopecks`, предупреждения) |
 | GET | `/api/recommendation` | «сколько можно отложить»: кубышка − обязательства до горизонта − **максимум**(резерв темпа, план на месяц) → `recommended_kopecks`, `pace_reserve_kopecks`, `plan_monthly_kopecks`, `plan_reserve_kopecks`, пошаговое `explanation` |

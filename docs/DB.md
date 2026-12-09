@@ -3,9 +3,9 @@
 Движок: встроенный `node:sqlite` (Node.js 26), файловый SQLite.
 Файлы: `data/treker.db` (рабочая), `data/demo.db` (демо, изолирована),
 `data/backups/*.db` (копии). Миграции: `src/db/migrations/*.sql`
-(`001_init`, `002_profiles_categories`, `003_auth`, `004_source_icons`),
-применяются автоматически при старте (журнал в таблице `schema_migrations`),
-вручную — `npm run migrate`.
+(`001_init`, `002_profiles_categories`, `003_auth`, `004_source_icons`,
+`005_plan`, `006_income_wallets`), применяются автоматически при старте
+(журнал в таблице `schema_migrations`), вручную — `npm run migrate`.
 
 **Правило сумм: все денежные колонки — целые копейки (INTEGER), суффикс
 `_kopecks`. Денежных колонок с плавающей точкой в схеме нет.**
@@ -18,7 +18,7 @@
 |---|---|---|
 | `families` | семейное пространство (модель допускает несколько семей) | `name` |
 | `members` | участники | `name`, `role` (admin/member), `archived`, `display_name`, `avatar_kind` (initials/upload/multi), `avatar_file`, `multi_avatar`, `accent_color`, `pin_hash`/`pin_salt` (scrypt), `hide_balance` (0/1, персональная маска сумм), `telegram_id`/`telegram_linked_at` (дополнительная идентификация, не устройство) |
-| `wallets` | кошельки: `owner_type='family'` — кубышка, `'member'` — личный | `kind` (kubyshka/personal), `storage_type` (cash/card/other), `archived` |
+| `wallets` | кошельки: `owner_type='family'` — кубышка, `'member'` — личный | `kind` (kubyshka/personal), `storage_type` (cash/card/other), `archived`. У одного владельца может быть несколько кошельков одного `storage_type` (дебетовая и кредитная карта) — уникально только `name` у владельца. Физическое удаление (`DELETE /api/wallets/:id`) — только если кошелёк пуст и в нём нет операций: `ledger_entries.wallet_id` — `ON DELETE CASCADE`, стёрла бы историю |
 | `income_sources` | источники доходов (справочник) | `name` UNIQUE, `icon` (ключ галереи), `color` |
 | `categories` | категории расходов (справочник) | `name` UNIQUE, `icon`, `color`, `enabled` |
 | `settings` | настройки семьи key/value (`horizon_days`, `free_balance_threshold_kopecks` — порог свободного остатка, `budget_warn_percent` — порог бюджета, %) | PK (family_id, key) |
@@ -58,7 +58,7 @@
 
 | Таблица | Назначение | Ключевые поля |
 |---|---|---|
-| `incomes` | доход + распределение | `amount_kopecks`, `kept_kopecks`, `family_kopecks`, `distributed_at` (NULL = «не распределено», проводок нет), CHECK: kept+family=amount, `request_id` UNIQUE |
+| `incomes` | доход + распределение | `amount_kopecks`, `kept_kopecks`, `family_kopecks`, `distributed_at` (NULL = «не распределено», проводок нет), `kept_wallet_id`/`family_wallet_id` (миграция 006 — явный кошелёк распределения, NULL = «по способу получения»), CHECK: kept+family=amount, `request_id` UNIQUE |
 | `expenses` | расходы | `scope` (family/personal), `wallet_id`, `category_id`, `obligation_period_id` (без FK — цикл), `request_id` UNIQUE |
 | `transfers` | переводы (не доход/не расход) | `from_wallet_id`/`to_wallet_id` (CHECK ≠), `obligation_period_id`, `request_id` UNIQUE |
 | `goal_transactions` | операции над целями | `type` (reserve/return/usage), `wallet_id`, `request_id` UNIQUE |

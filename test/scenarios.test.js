@@ -573,3 +573,162 @@ test('обязательство с последним днём месяца с�
   const lastDay = new Date(y, m, 0).getDate();
   assert.equal(Number(transport.due_date.slice(8)), lastDay, 'дата — последний день месяца');
 });
+
+/* ============ Кошельки: добавление, переименование, удаление ============ */
+test('кошельки: вторая карта добавляется, пустой удаляется, использованный — только архив', () => {
+  // у Дарьи уже есть карта — вторая (кредитная) теперь тоже допустима
+  const debit = ctx.findWallet('member', 'card', ctx.dar.id);
+  assert.ok(debit, 'стартовая карта Дарьи на месте');
+  const credit = wallets.createWallet(ctx.fid, {
+    name: 'Дарья, кредитная карта', owner_type: 'member', owner_member_id: ctx.dar.id, storage_type: 'card',
+  });
+  const darCards = wallets.listWallets(ctx.fid)
+    .filter((w) => w.owner_member_id === ctx.dar.id && w.storage_type === 'card');
+  assert.equal(darCards.length, 2, 'две карты у одного владельца — норма');
+
+  // одинаковое название владельца — отказ (иначе кошельки не различить)
+  assert.throws(() => wallets.createWallet(ctx.fid, {
+    name: 'Дарья, кредитная карта', owner_type: 'member', owner_member_id: ctx.dar.id, storage_type: 'cash',
+  }), /уже существует/);
+
+  // переименование
+  const renamed = wallets.updateWallet(credit.id, ctx.fid, { name: 'Кредитная карта Дарьи' });
+  assert.equal(renamed.name, 'Кредитная карта Дарьи');
+
+  // пустой и неиспользованный — удаляется физически
+  const del = wallets.deleteWallet(credit.id, ctx.fid);
+  assert.equal(del.deleted, true);
+  assert.ok(!wallets.listWallets(ctx.fid, { includeArchived: true }).some((w) => w.id === credit.id),
+    'кошелька больше нет ни в списках, ни в архиве');
+
+  // как только кошелёк участвует в операциях — удаление запрещено (история)
+  income(ctx.dar.id, 100000, 'card', { kept: 100000, family: 0 });
+  const used = wallets.listWallets(ctx.fid).find((x) => x.owner_member_id === ctx.dar.id && x.storage_type === 'card');
+  assert.equal(used.available_kopecks, 100000, 'деньги на карте');
+  // с ненулевым остатком не удалить и не архивировать — сначала убрать деньги
+  assert.throws(() => wallets.deleteWallet(used.id, ctx.fid), /Нельзя удалить кошелёк/);
+  assert.throws(() => wallets.archiveWallet(used.id, ctx.fid, true), /ненулевым остатком/);
+
+  transfers.createTransfer(ctx.fid, {
+    from_wallet_id: used.id, to_wallet_id: ctx.kubCash.id, amount_kopecks: 100000, transferred_at: ctx.today,
+  });
+  // остаток нулевой, но история есть — удаление по-прежнему запрещено
+  assert.throws(() => wallets.deleteWallet(used.id, ctx.fid), /удалить его нельзя/);
+  const arch = wallets.archiveWallet(used.id, ctx.fid, true);
+  assert.equal(!!arch.archived, true, 'пустой использованный кошелёк архивируется — история сохраняется');
+});
+
+test('доход с явным выбором кошелька: деньги уходят на выбранную карту', () => {
+  const credit = wallets.createWallet(ctx.fid, {
+    name: 'Дарья, кредитная карта', owner_type: 'member', owner_member_id: ctx.dar.id, storage_type: 'card',
+  });
+  const debit = ctx.findWallet('member', 'card', ctx.dar.id);
+
+  const inc = incomes.createIncome(ctx.fid, {
+    member_id: ctx.dar.id, received_at: ctx.today, amount_kopecks: 300000, storage_type: 'card',
+    kept_kopecks: 300000, family_kopecks: 0, kept_wallet_id: credit.id,
+  });
+  assert.equal(inc.kept_wallet_id, credit.id, 'выбор кошелька сохранён в доходе');
+  const w = wallets.listWallets(ctx.fid);
+  assert.equal(w.find((x) => x.id === credit.id).available_kopecks, 300000, 'на кредитной');
+  assert.equal(w.find((x) => x.id === debit.id).available_kopecks, 0, 'дебетовая не тронута');
+
+  // проводки именно на выбранный кошелёк
+  const entries = getDb().prepare('SELECT wallet_id, amount_kopecks FROM ledger_entries WHERE ref_type = ? AND ref_id = ?')
+    .all('income', inc.id);
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].wallet_id, credit.id);
+
+  // неверный владелец — отказ, а не молчаливая подмена
+  assert.throws(() => incomes.createIncome(ctx.fid, {
+    member_id: ctx.dar.id, received_at: ctx.today, amount_kopecks: 100000, storage_type: 'card',
+    kept_kopecks: 100000, family_kopecks: 0, kept_wallet_id: ctx.kubCash.id,
+  }), /не принадлежит получателю/);
+  assert.throws(() => incomes.createIncome(ctx.fid, {
+    member_id: ctx.dar.id, received_at: ctx.today, amount_kopecks: 100000, storage_type: 'card',
+    kept_kopecks: 0, family_kopecks: 100000, family_wallet_id: debit.id,
+  }), /не кубышка/);
+});
+
+/* ============ Оплата обязательств с выбором кошелька ============ */
+test('Е5: оплата с личного кошелька — личный расход владельца, кубышка не тронута', () => {
+  income(ctx.dar.id, 1000000, 'card', { kept: 600000, family: 400000 });
+  const up = obligations.upcoming(ctx.fid, { horizonDays: 60, lookbackDays: 400 });
+  const rent = up.find((u) => u.name === 'Квартира');
+  assert.ok(rent, 'платёж показан');
+  const darCard = ctx.findWallet('member', 'card', ctx.dar.id);
+  const kubyshkaBefore = wallets.listWallets(ctx.fid).find((x) => x.owner_type === 'family' && x.storage_type === 'card').available_kopecks;
+  const totalBefore = familyTotalMoney(ctx.fid);
+
+  const res = obligations.markPaid(ctx.fid, rent.period_id, { amount_kopecks: 500000, wallet_id: darCard.id });
+  assert.equal(res.already_paid, false);
+  const exp = expenses.listExpenses(ctx.fid).find((e) => e.id === res.expense_id);
+  assert.equal(exp.scope, 'personal', 'с личного кошелька — личный расход');
+  assert.equal(exp.member_id, ctx.dar.id, 'владелец кошелька — плательщик');
+  assert.equal(exp.wallet_id, darCard.id, 'списано с выбранного кошелька');
+
+  const w = wallets.listWallets(ctx.fid);
+  assert.equal(w.find((x) => x.id === darCard.id).available_kopecks, 100000, 'карта Дарьи −5 000 ₽');
+  assert.equal(w.find((x) => x.id === ctx.kubCard.id).available_kopecks, kubyshkaBefore, 'кубышка не изменилась');
+  assert.equal(familyTotalMoney(ctx.fid), totalBefore - 500000, 'общая сумма уменьшилась ровно на расход');
+
+  // доля обязательных платежей считается от ВСЕХ расходов периода,
+  // иначе оплата с личного кошелька «терялась» бы в знаменателе
+  const a = analytics.getAnalytics(ctx.fid, { monthKey: ctx.today.slice(0, 7) });
+  assert.equal(a.totals.obligations_paid_kopecks, 500000);
+  assert.equal(a.totals.obligations_share_pct, 100, 'оплата с личного кошелька — в доле обязательных');
+
+  // отмена оплаты возвращает деньги на тот же кошелёк
+  obligations.undoPayment(ctx.fid, rent.period_id);
+  const w2 = wallets.listWallets(ctx.fid);
+  assert.equal(w2.find((x) => x.id === darCard.id).available_kopecks, 600000, 'деньги вернулись на карту Дарьи');
+  assert.equal(familyTotalMoney(ctx.fid), totalBefore, 'после отмены — как до оплаты');
+});
+
+test('Е6: перевод обязательства — явный кошелёк получателя (вторая карта Саши)', () => {
+  income(ctx.dar.id, 1000000, 'cash', { kept: 0, family: 1000000 });
+  const credit = wallets.createWallet(ctx.fid, {
+    name: 'Саша, кредитная', owner_type: 'member', owner_member_id: ctx.sas.id, storage_type: 'card',
+  });
+  const up = obligations.upcoming(ctx.fid, { horizonDays: 60, lookbackDays: 400 });
+  const transport = up.find((u) => u.name.toLowerCase().includes('транспортн'));
+  assert.ok(transport && transport.pay_kind === 'transfer');
+
+  obligations.markPaid(ctx.fid, transport.period_id, {
+    amount_kopecks: 100000, wallet_id: ctx.kubCash.id, to_wallet_id: credit.id,
+  });
+  const t = getDb().prepare('SELECT * FROM transfers WHERE obligation_period_id = ?').get(transport.period_id);
+  assert.ok(t, 'создан перевод');
+  assert.equal(t.to_wallet_id, credit.id, 'деньги ушли на явно выбранный кошелёк');
+  const w = wallets.listWallets(ctx.fid);
+  assert.equal(w.find((x) => x.id === credit.id).available_kopecks, 100000, 'кредитная карта Саши пополнилась');
+  assert.equal(w.find((x) => x.id === ctx.kubCash.id).available_kopecks, 900000, 'источник — кубышка');
+
+  // чужой кошелёк получить нельзя: ответственный — Саша, а выбрана карта Дарьи
+  obligations.createObligation(ctx.fid, {
+    name: 'Тест: перевод', planned_amount_kopecks: 10000, period_type: 'monthly', due_day: 5,
+    action: 'pay', pay_kind: 'transfer', transfer_storage: 'card', responsible_member_id: ctx.sas.id,
+  });
+  const up2 = obligations.upcoming(ctx.fid, { horizonDays: 60, lookbackDays: 400 });
+  const p2 = up2.find((u) => u.name === 'Тест: перевод');
+  assert.ok(p2, 'второй период-перевод создан');
+  assert.throws(() => obligations.markPaid(ctx.fid, p2.period_id, {
+    amount_kopecks: 10000, to_wallet_id: ctx.findWallet('member', 'card', ctx.dar.id).id,
+  }), /не личный кошелёк ответственного/);
+});
+
+test('Е7: период, оплаченный заранее, сразу виден в истории (аудит «оплата исчезла»)', () => {
+  income(ctx.dar.id, 1000000, 'card', { kept: 0, family: 1000000 });
+  const up = obligations.upcoming(ctx.fid, { horizonDays: 60, lookbackDays: 400 });
+  const future = up.find((u) => u.action === 'pay' && u.due_date > ctx.today);
+  assert.ok(future, 'есть период со сроком позже сегодня');
+
+  obligations.markPaid(ctx.fid, future.period_id, { amount_kopecks: 100000, wallet_id: ctx.kubCard.id });
+
+  const after = obligations.upcoming(ctx.fid, { horizonDays: 60, lookbackDays: 400 });
+  assert.ok(!after.some((u) => u.period_id === future.period_id), 'из «ожидает» убран');
+  const hist = obligations.history(ctx.fid, {});
+  const row = hist.find((h) => h.period_id === future.period_id);
+  assert.ok(row, 'оплаченный заранее период не пропал: он сразу в истории');
+  assert.equal(row.status, 'paid');
+});

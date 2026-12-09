@@ -344,11 +344,15 @@ function memberSelect(name, selected, { includeAll = false, allLabel = 'Все �
   return `<select name="${name}">${opts}</select>`;
 }
 
-function walletSelect(name, wallets, selected, { filter = null, placeholder = null } = {}) {
+function walletSelect(name, wallets, selected, { filter = null, placeholder = null, withOwner = false } = {}) {
   const list = filter ? wallets.filter(filter) : wallets;
   const head = placeholder !== null ? `<option value="">${placeholder}</option>` : '';
+  // с владельцем: в списке легко различить «кубышку» и личные кошельки
+  const label = (w) => (withOwner
+    ? `${w.owner_type === 'family' ? 'Кубышка' : h(w.owner_name)}: ${h(w.name)}`
+    : h(w.name));
   const opts = list.map((w) =>
-    `<option value="${w.id}" ${String(w.id) === String(selected) ? 'selected' : ''}>${h(w.name)} — ${fmt(w.available_kopecks)}</option>`).join('');
+    `<option value="${w.id}" ${String(w.id) === String(selected) ? 'selected' : ''}>${label(w)} — ${fmt(w.available_kopecks)}</option>`).join('');
   return `<select name="${name}">${head}${opts}</select>`;
 }
 
@@ -720,11 +724,15 @@ PAGES.incomes = async function (app) {
         <div class="form-grid">
           <div class="field"><label>Оставить себе, ₽</label><input name="kept" inputmode="decimal" placeholder="0,00"></div>
           <div class="field"><label>Передать в кубышку, ₽</label><input name="family" inputmode="decimal" placeholder="0,00"></div>
+          <div class="field"><label>Кошелёк «себе»</label><select name="kept_wallet_id" id="kept-wallet"></select></div>
+          <div class="field"><label>Кошелёк «в кубышку»</label>${walletSelect('family_wallet_id', boot.wallets.filter((w) => w.owner_type === 'family' && !w.archived), null, { placeholder: 'по способу получения' })}</div>
         </div>
         <p class="form-hint">Введите сумму дохода и «оставить себе» — остаток автоматически посчитается
         в «передать в кубышку» (и наоборот: ввели «в кубышку» — «себе» посчитается само).
-        Если оба поля пустые — доход получит статус «не распределено» и не попадёт в остатки
-        до распределения. В полях сумм можно писать выражения: «800 + 200».</p>
+        Кошельки можно не выбирать — тогда деньги уйдут «по способу получения» (личный кошелёк
+        получателя / кубышка того же типа). Выберите кошелёк явно, если, например, у вас
+        дебетовая и кредитная карта. Если оба поля сумм пустые — доход получит статус
+        «не распределено» и не попадёт в остатки до распределения. В полях сумм можно писать выражения: «800 + 200».</p>
         <div class="form-error" id="income-error"></div>
         <div class="form-actions">
           <button class="btn btn-primary" type="submit">Сохранить</button>
@@ -824,6 +832,19 @@ PAGES.incomes = async function (app) {
   form.kept.addEventListener('input', () => autoSplit('kept'));
   form.family.addEventListener('input', () => autoSplit('family'));
 
+  // Кошелёк «себе» — личные кошельки выбранного получателя (у участника может
+  // быть несколько мест хранения: дебетовая и кредитная карта, наличные).
+  function fillKeptWallets(selected = '') {
+    const sel = form.kept_wallet_id;
+    const mid = Number(form.member_id.value);
+    const list = boot.wallets.filter((w) => !w.archived && w.owner_type === 'member' && w.owner_member_id === mid);
+    sel.innerHTML = '<option value="">по способу получения</option>'
+      + list.map((w) => `<option value="${w.id}">${h(w.name)} — ${fmt(w.available_kopecks)}</option>`).join('');
+    if (selected && list.some((w) => String(w.id) === String(selected))) sel.value = String(selected);
+  }
+  fillKeptWallets();
+  form.member_id.addEventListener('change', () => fillKeptWallets(form.kept_wallet_id.value));
+
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     errBox.textContent = '';
@@ -838,6 +859,8 @@ PAGES.incomes = async function (app) {
       storage_type: form.storage_type.value,
       source_id: form.source_id.value ? Number(form.source_id.value) : null,
       comment: form.comment.value.trim() || null,
+      kept_wallet_id: form.kept_wallet_id.value ? Number(form.kept_wallet_id.value) : null,
+      family_wallet_id: form.family_wallet_id.value ? Number(form.family_wallet_id.value) : null,
     };
     try {
       if (keptRaw || familyRaw) {
@@ -936,6 +959,8 @@ PAGES.incomes = async function (app) {
         form.comment.value = inc.comment || '';
         form.kept.value = inc.kept_kopecks !== null ? (inc.kept_kopecks / 100).toString().replace('.', ',') : '';
         form.family.value = inc.family_kopecks !== null ? (inc.family_kopecks / 100).toString().replace('.', ',') : '';
+        fillKeptWallets(inc.kept_wallet_id || '');
+        form.family_wallet_id.value = inc.family_wallet_id || '';
         window.scrollTo({ top: 0, behavior: 'smooth' });
       } else if (act === 'dist') {
         const slot = btn.closest('td').querySelector('.dist-slot');
@@ -1190,7 +1215,18 @@ PAGES.wallets = async function (app) {
   ]);
   const isAdmin = currentActor()?.role === 'admin';
 
-  const wRows = wallets.map((w) => `
+  const wRows = wallets.map((w) => {
+    const acts = [];
+    if (isAdmin) {
+      acts.push(`<button class="btn btn-sm" data-act="rename-w" data-id="${w.id}" data-name="${h(w.name)}">Переименовать</button>`);
+      if (w.archived) acts.push(`<button class="btn btn-sm" data-act="unarchive" data-id="${w.id}">Вернуть</button>`);
+      else if (w.total_kopecks === 0) acts.push(`<button class="btn btn-sm" data-act="archive" data-id="${w.id}">В архив</button>`);
+      // удаление — только кошелька без операций (иначе потеряется история)
+      if (!w.has_operations) acts.push(`<button class="btn btn-sm btn-danger" data-act="del-w" data-id="${w.id}">Удалить</button>`);
+    }
+    const note = w.total_kopecks !== 0 ? 'остаток — сначала переведите'
+      : (w.has_operations ? 'есть операции — можно только архивировать' : '');
+    return `
     <tr>
       <td>${h(w.name)} ${w.archived ? '<span class="badge">архив</span>' : ''}</td>
       <td>${h(w.owner_name)}</td>
@@ -1198,9 +1234,9 @@ PAGES.wallets = async function (app) {
       <td class="num">${fmt(w.available_kopecks)}</td>
       <td class="num">${fmt(w.reserved_kopecks)}</td>
       <td class="num"><b>${fmt(w.total_kopecks)}</b></td>
-      <td>${isAdmin && !w.archived && w.total_kopecks === 0
-        ? `<button class="btn btn-sm" data-act="archive" data-id="${w.id}">В архив</button>` : ''}</td>
-    </tr>`).join('');
+      <td>${note ? `<span class="form-hint">${note}</span>` : ''}${acts.length ? `<div>${acts.join(' ')}</div>` : ''}</td>
+    </tr>`;
+  }).join('');
 
   const tRows = transfers.map((t) => `
     <tr>
@@ -1252,6 +1288,7 @@ PAGES.wallets = async function (app) {
           <tbody>${wRows}</tbody>
         </table>
         <p class="form-hint">Перевод между кошельками — перемещение: уменьшает источник и увеличивает получателя на ту же сумму. Доходы и расходы при этом не меняются.</p>
+        <p class="form-hint">Кошелёк можно <b>переименовать</b>, <b>архивировать</b> (остаток должен быть нулевым — история сохранится, из списков кошелёк исчезнет) или <b>удалить</b>. Удалить получается только кошелёк, которым не пользовались: на кошельке с операциями осталась история, и стирать её нельзя.</p>
       </div>
 
       <div class="card">
@@ -1350,6 +1387,22 @@ PAGES.wallets = async function (app) {
         if (!confirm('Архивировать кошелёк? (остаток должен быть нулевым)')) return;
         await api(`/api/wallets/${btn.dataset.id}/archive`, { method: 'POST', body: { archived: true } });
         toast('Кошелёк в архиве');
+        await rerender(PAGES.wallets);
+      } else if (btn.dataset.act === 'unarchive') {
+        await api(`/api/wallets/${btn.dataset.id}/archive`, { method: 'POST', body: { archived: false } });
+        toast('Кошелёк возвращён из архива');
+        await rerender(PAGES.wallets);
+      } else if (btn.dataset.act === 'rename-w') {
+        const name = prompt('Новое название кошелька', btn.dataset.name);
+        if (name === null) return;
+        if (!name.trim()) { toast('Название не может быть пустым', 'error'); return; }
+        await api(`/api/wallets/${btn.dataset.id}`, { method: 'PATCH', body: { name: name.trim() } });
+        toast('Кошелёк переименован');
+        await rerender(PAGES.wallets);
+      } else if (btn.dataset.act === 'del-w') {
+        if (!confirm('Удалить кошелёк? Он пуст и операций в нём нет — удаляется без возможности вернуть.')) return;
+        await api(`/api/wallets/${btn.dataset.id}`, { method: 'DELETE' });
+        toast('Кошелёк удалён');
         await rerender(PAGES.wallets);
       } else if (btn.dataset.act === 'del-t') {
         if (!confirm('Удалить перевод? Остатки пересчитаются.')) return;
@@ -1485,16 +1538,26 @@ PAGES.obligations = async function (app) {
       if (act === 'pay') {
         const item = upcoming.find((u) => u.period_id === periodId);
         const slot = btn.closest('.list-item').querySelector('.pay-slot');
+        // все доступные кошельки (кубышка + свои личные): оплата с личного
+        // кошелька создаёт личный расход владельца
+        const payWallets = boot.wallets.filter((w) => !w.archived);
+        const defWallet = payWallets.find((w) => w.id === item.wallet_id)
+          || payWallets.find((w) => w.owner_type === 'family')
+          || payWallets[0];
         slot.innerHTML = `
           <form class="pay-form form-grid mt" data-period="${periodId}">
             <div class="field"><label>Сумма, ₽</label><input name="amount" inputmode="decimal"
               value="${item.planned_amount_kopecks !== null ? (item.planned_amount_kopecks / 100).toString().replace('.', ',') : ''}"
               placeholder="обязательна, если нет плановой"></div>
-            <div class="field"><label>Кошелёк</label>${walletSelect('wallet_id', boot.wallets.filter((w) => w.owner_type === 'family' && !w.archived), null, { placeholder: 'по умолчанию' })}</div>
+            <div class="field"><label>Кошелёк</label>${walletSelect('wallet_id', payWallets, defWallet ? defWallet.id : null, { withOwner: true })}</div>
+            ${item.pay_kind === 'transfer' ? `<div class="field"><label>Куда перевести</label>${walletSelect('to_wallet_id', boot.wallets.filter((w) => !w.archived && w.owner_type === 'member' && (!item.responsible_member_id || w.owner_member_id === item.responsible_member_id)), null, { placeholder: 'по способу получения', withOwner: true })}</div>` : ''}
             <div class="field"><label>Дата оплаты</label><input type="date" name="spent_at" value="${todayISO()}"></div>
             <div class="field"><button class="btn btn-primary" type="submit">Подтвердить оплату</button></div>
           </form>
-          <p class="form-hint">Будет создана ровно одна операция расхода. Повторное нажатие дубликата не создаёт.</p>`;
+          <p class="form-hint">${item.pay_kind === 'transfer'
+            ? 'Будет создан ровно один перевод с выбранного кошелька на личный кошелёк ответственного.'
+            : 'Кошелёк кубышки — семейный расход; личный кошелёк — личный расход владельца, деньги спишутся с его карты или наличных.'}
+            Одна операция за подтверждение, повторное нажатие дубликата не создаёт.</p>`;
         slot.querySelector('.pay-form').addEventListener('submit', async (ev) => {
           ev.preventDefault();
           const f = ev.target;
@@ -1502,6 +1565,7 @@ PAGES.obligations = async function (app) {
           const amount = parseAmount(f.amount.value);
           if (amount !== null) body.amount_kopecks = amount;
           if (f.wallet_id.value) body.wallet_id = Number(f.wallet_id.value);
+          if (f.to_wallet_id && f.to_wallet_id.value) body.to_wallet_id = Number(f.to_wallet_id.value);
           if (f.spent_at.value) body.spent_at = f.spent_at.value;
           try {
             const res = await api(`/api/obligation-periods/${periodId}/pay`, { method: 'POST', body });
@@ -1571,7 +1635,7 @@ function obligationFormHtml(ob, boot) {
         <div class="field hidden" data-for="interval"><label>Интервал, дней *</label>
           <input name="interval_days" type="number" min="1" value="${ob?.interval_days ?? ''}"></div>
         <div class="field"><label>Ответственный</label>${memberSelect('responsible_member_id', ob?.responsible_member_id ?? state.actor, { includeAll: true, allLabel: '— не указан —' })}</div>
-        <div class="field"><label>Кошелёк для оплаты</label>${walletSelect('wallet_id', boot.wallets.filter((w) => !w.archived), ob?.wallet_id, { placeholder: 'по умолчанию (кубышка)' })}</div>
+        <div class="field"><label>Кошелёк для оплаты</label>${walletSelect('wallet_id', boot.wallets.filter((w) => !w.archived), ob?.wallet_id, { placeholder: 'по умолчанию (кубышка)', withOwner: true })}</div>
         <div class="field"><label>Напомнить за, дней</label><input name="remind_before_days" type="number" min="0" value="${ob?.remind_before_days ?? 0}"></div>
         <div class="field"><label>Тип действия *</label>
           <select name="action">
@@ -1580,7 +1644,7 @@ function obligationFormHtml(ob, boot) {
           </select></div>
         <div class="field"><label>Способ оплаты</label>
           <select name="pay_kind">
-            <option value="expense" ${ob?.pay_kind !== 'transfer' ? 'selected' : ''}>Семейный расход из кубышки</option>
+            <option value="expense" ${ob?.pay_kind !== 'transfer' ? 'selected' : ''}>Расход с выбранного кошелька</option>
             <option value="transfer" ${ob?.pay_kind === 'transfer' ? 'selected' : ''}>Перевод на личный кошелёк ответственного</option>
           </select></div>
         <div class="field" data-for="tstorage"><label>Куда переводить (для перевода)</label>
@@ -1589,7 +1653,7 @@ function obligationFormHtml(ob, boot) {
             <option value="cash" ${ob?.transfer_storage === 'cash' ? 'selected' : ''}>Наличные</option>
           </select></div>
       </div>
-      <p class="form-hint">«Оплатить» при подтверждении создаёт одну операцию (расход или перевод). «Проверить» — только статус, без списания. Все поля редактируемы.</p>
+      <p class="form-hint">«Оплатить» при подтверждении создаёт одну операцию (расход или перевод). Выбранный кошелёк — источник денег: кубышка даёт семейный расход, личный кошелёк участника — его личный расход. «Проверить» — только статус, без списания. Все поля редактируемы.</p>
       <div class="form-error" id="obligation-error"></div>
       <div class="form-actions">
         <button class="btn btn-primary" type="submit">${isEdit ? 'Сохранить изменения' : 'Добавить обязательство'}</button>

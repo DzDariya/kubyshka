@@ -4,9 +4,13 @@
  *
  * Ключевое правило учёта: сам доход записывается один раз, а деньги попадают
  * в кошельки ТОЛЬКО через распределение:
- *   - сумма «себе» → личный кошелёк получателя (по способу получения: наличные/карта);
- *   - сумма «в кубышку» → кошелёк семейной кубышки с тем же местом хранения.
- * Нераспределённый доход не создаёт проводок и не искажает остатки (статус «не распределено»).
+ *   - сумма «себе» → личный кошелёк получателя;
+ *   - сумма «в кубышку» → кошелёк семейной кубышки.
+ * Кошелёк можно указать явно (kept_wallet_id / family_wallet_id) — например,
+ * когда у участника несколько карт (дебетовая и кредитная). Если не указан —
+ * «по способу получения»: личный кошелёк участника / кубышка того же типа
+ * хранения (как раньше). Нераспределённый доход не создаёт проводок
+ * и не искажает остатки (статус «не распределено»).
  */
 const { getDb, withTransaction } = require('../db');
 const { badRequest, notFound, requireDateISO, requireKopecks, requireString, requireCondition } = require('./errors');
@@ -30,6 +34,8 @@ function rowToIncome(row, names) {
     comment: row.comment,
     kept_kopecks: row.kept_kopecks,
     family_kopecks: row.family_kopecks,
+    kept_wallet_id: row.kept_wallet_id,
+    family_wallet_id: row.family_wallet_id,
     distributed_at: row.distributed_at,
     status: distributed ? 'distributed' : 'undistributed',
     created_at: row.created_at,
@@ -60,6 +66,39 @@ function validateDistribution(amount, kept, family) {
 }
 
 /**
+ * Проверить явно указанный кошелёк распределения (null/undefined → «по способу получения»).
+ * kind: 'kept' — личный кошелёк получателя; 'family' — кошелёк кубышки.
+ */
+function validateWalletChoice(familyId, walletId, { kind, memberId } = {}) {
+  if (walletId === null || walletId === undefined || walletId === '') return null;
+  const w = getDb().prepare('SELECT * FROM wallets WHERE id = ? AND family_id = ?').get(Number(walletId), familyId);
+  if (!w) throw badRequest('Кошелёк для распределения не найден.');
+  if (w.archived) throw badRequest(`Кошелёк «${w.name}» в архиве — выберите другой.`);
+  if (kind === 'family') {
+    if (w.owner_type !== 'family') throw badRequest(`Кошелёк «${w.name}» не кубышка: сумма «в кубышку» уходит на семейный кошелёк.`);
+  } else if (w.owner_type !== 'member' || (memberId !== undefined && w.owner_member_id !== Number(memberId))) {
+    throw badRequest(`Кошелёк «${w.name}» не принадлежит получателю дохода.`);
+  }
+  return w.id;
+}
+
+/**
+ * Кошелёк для проводки распределения: явный выбор, если он задан и всё ещё
+ * подходит (кошелёк могли архивировать), иначе — как раньше, по способу получения.
+ */
+function distributionWallet(familyId, income, explicitId, kind) {
+  if (explicitId) {
+    const w = getDb().prepare('SELECT * FROM wallets WHERE id = ? AND family_id = ? AND archived = 0')
+      .get(explicitId, familyId);
+    const ok = w && (kind === 'kubyshka'
+      ? w.owner_type === 'family'
+      : w.owner_type === 'member' && w.owner_member_id === income.member_id);
+    if (ok) return w;
+  }
+  return resolveWallet(familyId, kind, income.storage_type, kind === 'kubyshka' ? null : income.member_id);
+}
+
+/**
  * Записать/перезаписать проводки распределения дохода.
  * Вызывается внутри транзакции. Гарантирует: одна операция — ровно один набор проводок.
  */
@@ -67,11 +106,11 @@ function writeDistributionEntries(familyId, income, kept, familyKopecks) {
   deleteByRef('income', income.id);
   const entries = [];
   if (kept > 0) {
-    const w = resolveWallet(familyId, 'personal', income.storage_type, income.member_id);
+    const w = distributionWallet(familyId, income, income.kept_wallet_id, 'personal');
     entries.push({ walletId: w.id, amountKopecks: kept, opType: 'income', memo: `Доход: ${kept} коп. себе` });
   }
   if (familyKopecks > 0) {
-    const w = resolveWallet(familyId, 'kubyshka', income.storage_type, null);
+    const w = distributionWallet(familyId, income, income.family_wallet_id, 'kubyshka');
     entries.push({ walletId: w.id, amountKopecks: familyKopecks, opType: 'income', memo: `Доход: ${familyKopecks} коп. в кубышку` });
   }
   if (entries.length > 0) postEntries(familyId, { type: 'income', id: income.id }, entries);
@@ -101,6 +140,12 @@ function validateIncomePayload(familyId, payload, { partial = false } = {}) {
   if (payload.comment !== undefined) {
     out.comment = payload.comment === null || payload.comment === '' ? null : requireString(payload.comment, 'комментарий', { maxLength: 1000 });
   }
+  if (payload.kept_wallet_id !== undefined) {
+    out.kept_wallet_id = validateWalletChoice(familyId, payload.kept_wallet_id, { kind: 'kept', memberId: out.member_id });
+  }
+  if (payload.family_wallet_id !== undefined) {
+    out.family_wallet_id = validateWalletChoice(familyId, payload.family_wallet_id, { kind: 'family' });
+  }
   return out;
 }
 
@@ -123,12 +168,13 @@ function createIncome(familyId, payload, requestId = null) {
     }
     const res = db.prepare(`INSERT INTO incomes
       (family_id, member_id, source_id, received_at, amount_kopecks, storage_type, comment,
-       kept_kopecks, family_kopecks, distributed_at, request_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+       kept_kopecks, family_kopecks, distributed_at, request_id, kept_wallet_id, family_wallet_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(
         familyId, fields.member_id, fields.source_id ?? null, fields.received_at,
         fields.amount_kopecks, fields.storage_type, fields.comment ?? null,
-        kept, fam, hasDist ? new Date().toISOString() : null, requestId
+        kept, fam, hasDist ? new Date().toISOString() : null, requestId,
+        fields.kept_wallet_id ?? null, fields.family_wallet_id ?? null
       );
     const id = Number(res.lastInsertRowid);
     const row = getIncomeRow(familyId, id);
@@ -137,18 +183,29 @@ function createIncome(familyId, payload, requestId = null) {
   });
 }
 
-/** Установить/изменить распределение дохода. Суммы должны равняться сумме дохода. */
-function distributeIncome(familyId, id, { kept_kopecks, family_kopecks }) {
+/** Установить/изменить распределение дохода. Суммы должны равняться сумме дохода.
+    Кошельки можно уточнить (kept_wallet_id / family_wallet_id) — иначе остаются прежние. */
+function distributeIncome(familyId, id, { kept_kopecks, family_kopecks, kept_wallet_id, family_wallet_id } = {}) {
   return withTransaction(() => {
     const row = getIncomeRow(familyId, id);
     const kept = kept_kopecks ?? 0;
     const fam = family_kopecks ?? 0;
     validateDistribution(row.amount_kopecks, kept, fam);
-    getDb().prepare(`UPDATE incomes SET kept_kopecks = ?, family_kopecks = ?,
-                     distributed_at = ?, updated_at = datetime('now') WHERE id = ?`)
-      .run(kept, fam, new Date().toISOString(), id);
-    writeDistributionEntries(familyId, row, kept, fam);
-    return rowToIncome(getIncomeRow(familyId, id), loadNames(familyId));
+    const sets = ['kept_kopecks = ?', 'family_kopecks = ?', 'distributed_at = ?', "updated_at = datetime('now')"];
+    const vals = [kept, fam, new Date().toISOString()];
+    if (kept_wallet_id !== undefined) {
+      sets.push('kept_wallet_id = ?');
+      vals.push(validateWalletChoice(familyId, kept_wallet_id, { kind: 'kept', memberId: row.member_id }));
+    }
+    if (family_wallet_id !== undefined) {
+      sets.push('family_wallet_id = ?');
+      vals.push(validateWalletChoice(familyId, family_wallet_id, { kind: 'family' }));
+    }
+    vals.push(id);
+    getDb().prepare(`UPDATE incomes SET ${sets.join(', ')} WHERE id = ?`).run(...vals);
+    const updated = getIncomeRow(familyId, id);
+    writeDistributionEntries(familyId, updated, kept, fam);
+    return rowToIncome(updated, loadNames(familyId));
   });
 }
 
@@ -162,6 +219,12 @@ function updateIncome(familyId, id, payload) {
     const row = getIncomeRow(familyId, id);
     const db = getDb();
     const fields = validateIncomePayload(familyId, payload, { partial: true });
+    // В частичном обновлении member_id может не быть в payload — тогда личный
+    // кошелёк «себе» сверяем с действительным получателем дохода.
+    if (fields.kept_wallet_id) {
+      fields.kept_wallet_id = validateWalletChoice(familyId, fields.kept_wallet_id,
+        { kind: 'kept', memberId: fields.member_id ?? row.member_id });
+    }
     const newAmount = fields.amount_kopecks ?? row.amount_kopecks;
     const hasDist = payload.kept_kopecks !== undefined || payload.family_kopecks !== undefined;
     const wasDistributed = row.distributed_at !== null;

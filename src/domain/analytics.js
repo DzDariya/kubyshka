@@ -281,7 +281,8 @@ function getAnalytics(familyId, query = {}, { viewer = null } = {}) {
       prev_family_expense_kopecks: prevFamilyExpense,
       obligations_paid_kopecks: obligationsPaid,
       obligations_paid_count: obligationsPaidCount,
-      obligations_share_pct: familyExpense > 0 ? Math.round((obligationsPaid / familyExpense) * 1000) / 10 : null,
+      obligations_share_pct: (familyExpense + personalExpense) > 0
+        ? Math.round((obligationsPaid / (familyExpense + personalExpense)) * 1000) / 10 : null,
       reserved_kopecks: reservedIn,
       returned_kopecks: returnedIn,
       goal_used_kopecks: usedIn,
@@ -363,13 +364,15 @@ function getTips(familyId, { viewer = null } = {}) {
     }
   }
 
-  // 3. Доля обязательных платежей
-  if (a.totals.family_expense_kopecks > 0 && a.totals.obligations_share_pct !== null && a.totals.obligations_share_pct >= 50) {
+  // 3. Доля обязательных платежей (оплата с личного кошелька — тоже расход,
+  //    поэтому знаменатель — все расходы периода)
+  const spentPeriod = a.totals.family_expense_kopecks + a.totals.personal_expense_kopecks;
+  if (spentPeriod > 0 && a.totals.obligations_share_pct !== null && a.totals.obligations_share_pct >= 50) {
     tips.push({
       type: 'obligations_share',
       title: 'Высокая доля обязательных платежей',
-      text: `Оплаченные обязательства — ${a.totals.obligations_share_pct}% семейных расходов за период (${Math.round(a.totals.obligations_paid_kopecks / 100)} ₽ из ${Math.round(a.totals.family_expense_kopecks / 100)} ₽). Остаток на переменные расходы ограничен.`,
-      basis: 'Оплаты обязательств против всех семейных расходов за период.',
+      text: `Оплаченные обязательства — ${a.totals.obligations_share_pct}% расходов за период (${Math.round(a.totals.obligations_paid_kopecks / 100)} ₽ из ${Math.round(spentPeriod / 100)} ₽). Остаток на переменные расходы ограничен.`,
+      basis: 'Оплаты обязательств против всех расходов за период (семейных и личных).',
     });
   }
 
